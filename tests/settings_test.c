@@ -1,0 +1,25 @@
+#include "settings_page.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static int bad;static unsigned char b[800*480*3/2];
+#define OK(c) do{if(!(c)){bad++;printf("FAIL line %d: %s\n",__LINE__,#c);}}while(0)
+static void pic(const char *d,const char *n,struct settings_page *p){char f[300];FILE *o;settings_render(p,b);snprintf(f,300,"%s/%s.yuv",d,n);o=fopen(f,"wb");fwrite(b,1,sizeof b,o);fclose(o);}
+int main(int c,char **v){
+ struct settings_page p,q;char f[300];FILE *o;int i;(void)c;snprintf(f,300,"%s/user.txt",v[1]);remove(f);
+ settings_load(&p,f);OK(p.now.automatic==1&&!p.now.night&&!p.now.picture);
+ settings_open(&p,0);pic(v[1],"none",&p);OK(settings_back(&p)==SETTINGS_TO_MMI);OK(settings_turn(&p,-9)==SETTINGS_REDRAW&&settings_press(&p)==SETTINGS_TO_MMI);
+ settings_open(&p,1);strcpy(p.status[0],"iPhone connected");strcpy(p.status[1],"28 pictures a second");strcpy(p.status[2],"Sound: working");strcpy(p.status[3],"Version home-1");
+ OK(settings_press(&p)==SETTINGS_BACK);OK(settings_back(&p)==SETTINGS_BACK);pic(v[1],"phone",&p);
+ settings_turn(&p,3);OK(settings_press(&p)==SETTINGS_REDRAW&&p.editing);OK(settings_turn(&p,9)==SETTINGS_REDRAW&&p.now.picture==2);pic(v[1],"edit",&p);
+ OK(settings_back(&p)==SETTINGS_REDRAW&&p.now.picture==0&&!p.editing);
+ settings_press(&p);settings_turn(&p,1);OK(settings_press(&p)==SETTINGS_REDRAW);settings_turn(&p,9);OK(settings_press(&p)==SETTINGS_RECONNECT);pic(v[1],"again",&p);
+ settings_turn(&p,-2);OK(p.row==2);settings_press(&p);settings_turn(&p,2);OK(settings_press(&p)==SETTINGS_NIGHT);
+ OK(!settings_save(&p,f));settings_load(&q,f);OK(!memcmp(&q.now,&p.now,sizeof q.now)&&q.now.night==2&&q.now.picture==1);
+ o=fopen(f,"w");fputs("NIGHT 77\nSIZE 9x9\nAUTOSHOW 5\n\x01\xff junk\nSIZE",o);fclose(o);settings_load(&q,f);OK(q.now.automatic==1&&!q.now.night&&!q.now.picture);
+ OK(settings_save(&p,"/nowhere/x")==-1);
+ srand(2);settings_load(&p,"/nowhere");OK(p.now.android==1);settings_open(&p,0);pic(v[1],"both",&p);settings_open(&p,2);settings_turn(&p,3);OK(p.row==4);settings_press(&p);settings_turn(&p,-1);OK(settings_press(&p)==SETTINGS_REDRAW&&p.now.android==0&&p.now.picture==0);pic(v[1],"android",&p);
+ settings_turn(&p,9);OK(settings_press(&p)==SETTINGS_RECONNECT);OK(!settings_save(&p,f));settings_load(&q,f);OK(q.now.android==0);settings_open(&p,1);settings_turn(&p,9);OK(p.row==3);
+ settings_open(&p,2);for(i=0;i<200000;i++){int r=rand()%4;if(r==0)settings_press(&p);else if(r==1)settings_back(&p);else settings_turn(&p,rand()%9-4);if(i%5000==0)settings_open(&p,rand()%3);OK(p.row>=0&&p.row<7&&p.now.night>=0&&p.now.night<3&&p.now.picture>=0&&p.now.picture<3&&(p.now.automatic|1)==1);if(i%997==0)settings_render(&p,b);}
+ printf(bad?"FAILED %d\n":"settings_page: all passed\n",bad);return bad!=0;
+}

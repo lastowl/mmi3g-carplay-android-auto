@@ -1,0 +1,31 @@
+#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_SOCKET 0
+#define LWIP_NETCONN 0
+#define LWIP_IPV4 0
+#define LWIP_IPV6 1
+#define LWIP_IPV6_MLD 0
+#define LWIP_IPV6_DHCP6 0
+#define LWIP_IPV6_DUP_DETECT_ATTEMPTS 1
+#define LWIP_IPV6_AUTOCONFIG 1
+#define LWIP_IPV6_FORWARD 0
+#define LWIP_IPV6_NUM_ADDRESSES 3
+#define LWIP_IPV6_REASS 0
+#define LWIP_IPV6_FRAG 0
+#define LWIP_ETHERNET 1
+#define LWIP_ARP 0
+#define LWIP_DNS 0
+#define LWIP_UDP 1
+#define LWIP_TCP 1
+#define MEM_SIZE 131072
+#define MEM_ALIGNMENT 4
+#define PBUF_POOL_SIZE 64
+#define TCP_MSS 1220
+/* 40 packets. With 8, the phone could send 10 KB per turn of our loop (20-100 ms): 180 KB/s at most, and the
+ * picture ran up to a second behind while the knob turned (car, 29 Dec evening). Must fit CAPACITY in lwip_channel.c */
+#define TCP_WND 48800
+#define TCP_SND_BUF 4880
+#define MEMP_NUM_TCP_PCB 4
+#define MEMP_NUM_TCP_PCB_LISTEN 4
+#define LWIP_STATS 0
+#define LWIP_CHECKSUM_CTRL_PER_NETIF 0
