@@ -705,7 +705,8 @@ static uint64_t step_ns[3]; /* waiting for a free screen buffer, all of the pain
  * next screen buffer is asked for, and everybody else touches the display, only after swap_wait. MMI_SWAP=now (default): as before. */
 static struct {pthread_t id;int running,quit,busy,bad,phone,way;unsigned ahead,waited;uint64_t start,ns;pthread_mutex_t lock;pthread_cond_t go,done;}
  sw={.way=-1,.lock=PTHREAD_MUTEX_INITIALIZER,.go=PTHREAD_COND_INITIALIZER,.done=PTHREAD_COND_INITIALIZER};
-/* one more picture is on the screen since n */
+/* One more picture is on the screen since n. shown_at is not written in one go on this processor: the swap thread writes it here, all
+ * others only after swap_wait, while they hold held_screen, so nobody can hand over the next swap */
 static void swap_count(int phone,uint64_t n){
  if(phone){unsigned gap=seen.shown_at?(unsigned)((n-seen.shown_at)/1000000):0;if(gap>seen.gap_ms)SET(seen.gap_ms,gap);seen.shown_at=n;
   {unsigned q=GET(pressed_at),w;if(q&&(int)((unsigned)(n/1000000)-q)>=0){SET(pressed_at,0);w=(unsigned)(n/1000000)-q;if(w<60000&&w>seen.press_ms)SET(seen.press_ms,w);}}
