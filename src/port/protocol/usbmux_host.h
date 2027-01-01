@@ -50,7 +50,7 @@ typedef struct {
 typedef struct {
     mmi_mux_connection_state state;
     int failure, peer_eof;
-    int require_ack, live, live_extra;
+    int require_ack, live;
     uint32_t generation;
     uint64_t deadline_ms;
     uint64_t pair_until_ms; /* absolute, scoped to a single Pair write */

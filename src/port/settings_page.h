@@ -4,10 +4,10 @@
 #ifndef MMI_SETTINGS_PAGE_H
 #define MMI_SETTINGS_PAGE_H
 enum settings_do {SETTINGS_NOTHING,SETTINGS_REDRAW,SETTINGS_BACK,SETTINGS_TO_MMI,SETTINGS_NIGHT,SETTINGS_RECONNECT};
-struct settings_choice {int night,picture,android,automatic;}; /* night: 0 automatic 1 day 2 night; picture (CarPlay): 0 smoother 1 balanced 2 sharper; android: 0 smoother 1 sharper */
+struct settings_choice {int night,picture,android,automatic,gps,nav,net,android_net,air,maps;}; /* net: from the iPhone; android_net: over USB debugging; maps: Audi's Google Earth map asks us (after the next start of the MMI). night: 0 automatic 1 day 2 night; picture (CarPlay): 0 smoother 1 balanced 2 sharper; android: 0 smoother 1 sharper */
 struct settings_page {
  struct settings_choice now,in_use;   /* in_use: what this connection was made with */
- int row,editing,before;              /* a press on a choice: the knob changes it, the next press keeps it, back gives the old one */
+ int row,editing,extra,before;              /* a press on a choice: the knob changes it, the next press keeps it, back gives the old one */
  int phone;                           /* 0 none, 1 CarPlay, 2 Android Auto */
  char status[4][64];                  /* plain lines from the caller */
 };

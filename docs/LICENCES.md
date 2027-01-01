@@ -11,6 +11,7 @@ The project as a whole is GPL-3.0. Files name their own licence where it differs
 | `src/port/libavc` | Android Open Source Project | Apache-2.0, `LICENSE` and `NOTICE` |
 | `src/lwip` | lwIP | BSD, `COPYING` |
 | `src/port/native/vendor/h264bsd` | Android Open Source Project | Apache-2.0, see the file headers |
+| Wireless Android Auto start messages (`src/port/aa/aa_wifi.c`) and facts about wireless CarPlay | read in LIVI, DiPlay and playport | GPL-3.0 |
 | Monocypher | [monocypher.org](https://monocypher.org) | BSD-2-Clause or CC0 |
 
-FFmpeg (LGPL) and OpenSSL are used by a complete card but are not in this repository. OpenSSL 1.1.1 is out of support and its licence is a problem next to the GPL, so it has to be replaced before anyone shares ready-made cards.
+The programs in the release contain FFmpeg 7.1 (LGPL-2.1 or later) and Opus 1.5.2 (BSD); their sources are attached to the release. OpenSSL is used by a complete card but is neither in this repository nor in the release. OpenSSL 1.1.1 is out of support and its licence is a problem next to the GPL, so it has to be replaced before anyone shares ready-made cards.

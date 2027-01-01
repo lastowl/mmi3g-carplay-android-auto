@@ -12,10 +12,12 @@ static uint64_t now(void)
 { struct timespec t;if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;return (uint64_t)t.tv_sec*1000+(unsigned)t.tv_nsec/1000000; }
 static uint32_t left(struct cp_phone *p,uint64_t start,uint32_t timeout)
 { uint64_t t=now();if (!t || t<p->last || t<start || t-start>=timeout) return 0;p->last=t;return timeout-(uint32_t)(t-start); }
+int cp_phone_lose_next; /* desk test: the next write fails as the real one did on 31 Dec 2026 */
 static int send_usb(void *p,const uint8_t *data,size_t length,uint32_t timeout)
 {
     struct cp_phone *phone=p;
     int rc=cp_usb_write(phone->usb,data,length,timeout);
+    if (cp_phone_lose_next) { cp_phone_lose_next=0;rc=-1; }
     if (rc) fprintf(stderr,"usbmux_bulk_write_failed bytes=%lu result=%d\n",(unsigned long)length,rc);
     return rc;
 }
@@ -35,6 +37,8 @@ static void mux_diagnostic(void *context,const char *event,uint32_t a,uint32_t b
         printf("pair_peer_window_bytes=%lu send_budget_ms=%lu\n",(unsigned long)a,(unsigned long)b);
     if (!strcmp(event,"mux.pair.segment"))
         printf("pair_tx_bytes=%lu write_remaining=%lu\n",(unsigned long)a,(unsigned long)b);
+    if (!strcmp(event,"mux.conn.ack_late"))
+        printf("mux_ack_late=1 port=%lu outstanding_bytes=%lu\n",(unsigned long)a,(unsigned long)b);
     if (!strcmp(event,"mux.conn.ack_timeout"))
         fprintf(stderr,"mux_ack_timeout=1 port=%lu outstanding_bytes=%lu\n",(unsigned long)a,(unsigned long)b);
     if (!strcmp(event,"mux.conn.reply_ack"))

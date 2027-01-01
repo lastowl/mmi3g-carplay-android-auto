@@ -223,6 +223,9 @@ static int panel_switch(struct panel *p,uint64_t now){
  }else p->menu_at=0;
  return 1;
 }
+#ifndef PANEL_DEVICE
+#define PANEL_DEVICE "/dev/ipc/ch8"
+#endif
 static void panel_press(struct panel *p,uint64_t now,unsigned k0,unsigned k3){
  p->layout=3;p->key0=k0;p->key3=k3;panel_switch(p,now);p->key0=p->key3=0;panel_switch(p,now);
 }
@@ -388,7 +391,7 @@ void panel_step(struct panel *p,uint64_t now,int (*owner)(void),panel_tx tx,void
  }
  p->lost=0;
  if(p->fd<0){
-  p->fd=open("/dev/ipc/ch8",O_RDONLY|O_NONBLOCK);
+  p->fd=open(PANEL_DEVICE,O_RDONLY|O_NONBLOCK);
   if(p->fd<0&&(errno==EAGAIN||errno==EINTR||errno==EBUSY)){p->due=now+500;return;}
   if(p->fd<0){fprintf(stderr,"panel_unavailable=%d\n",errno);p->disabled=1;return;}
   if(cp_knob_begin(&p->knob,1))goto stop;

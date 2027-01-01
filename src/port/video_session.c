@@ -5,16 +5,20 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 struct mmi_video_session {
  struct cp_airplay *control;struct cp_screen *screen;struct cp_h264 *decoder;struct route *route;
  struct mmi_video_output out;uint64_t id,frames;
  unsigned width,height;int attempted,recording,opened,closed,busy,cancelled;
 };
+static int waiting;static uint64_t asked_at,since;static unsigned unseen;
+int mmi_video_waiting(void){return waiting;}
+static uint64_t clock_ms(void){struct timespec t;return clock_gettime(CLOCK_MONOTONIC,&t)?0:(uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;}
 static int permitted(struct mmi_video_session *s,unsigned char key[32]) {
  return cp_airplay_verified(s->control) && !cp_airplay_stream_key(s->control,s->id,1,key);
 }
 void mmi_video_abort(struct mmi_video_session *s) {
- if(!s||s->closed)return;if(s->busy){s->cancelled=1;return;}s->closed=1;s->recording=0;
+ if(!s||s->closed)return;waiting=0;if(s->busy){s->cancelled=1;return;}s->closed=1;s->recording=0;
  cp_screen_destroy(s->screen);s->screen=NULL;
  route_free(s->route);s->route=NULL;
  cp_h264_destroy(s->decoder);s->decoder=NULL;
@@ -27,8 +31,16 @@ static int output(void *v,const struct cp_h264_picture *p) {
  ok=permitted(s,key);crypto_wipe(key,32);if(!ok)return -1;
  route_size(s->route,p->width,p->height);if(route_silent(s->route))return 0;
  if(!s->opened) {
-  s->opened=1;s->width=p->visible_width;s->height=p->visible_height;
-  if(s->out.open(s->out.context,s->width,s->height)){
+  uint64_t now=clock_ms();int rc;
+  if(waiting&&now-asked_at<250){unseen++;return 0;}
+  s->opened=1;s->width=p->visible_width;s->height=p->visible_height;asked_at=now;
+  rc=s->out.open(s->out.context,s->width,s->height);
+  if(rc==2){ /* nothing was opened: the session goes on, the next picture asks again */
+   s->opened=0;unseen++;if(!waiting){waiting=1;since=now;puts("display_waiting=yes");}
+   return 0;
+  }
+  if(waiting){waiting=0;printf("display_waiting=over after_ms=%lu pictures_not_shown=%u rc=%d\n",(unsigned long)(now-since),unseen,rc);}
+  if(rc){
    fprintf(stderr,"receiver_component_failure=display_open width=%u height=%u\n",s->width,s->height);return -1;
   }
  }

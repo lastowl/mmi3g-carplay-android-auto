@@ -24,6 +24,7 @@
 #include <string.h>
 #include "movie.h"
 #include "audio_ring.h"
+#include "air_hold.h"
 #include "oem_player.h"
 #include <spawn.h>
 #include <sys/stat.h>
@@ -33,6 +34,7 @@ struct player{
  pid_t child,owner;unsigned magic,probe;volatile unsigned ready;
  unsigned audio,tone,rate,low_delay;
  struct audio_ring ring;
+ volatile unsigned want,want_at,position_at; /* where the waiting read ends, since when; when the position was told (ms) */
  volatile unsigned published,consumed,position,stop;
  unsigned char header[HEADER],slots[RING][SLOT];
 };
@@ -90,9 +92,11 @@ static int read_movie(resmgr_context_t *c,io_read_t *msg,iofunc_ocb_t *ocb){
   if(n>sizeof reply)n=sizeof reply;
   /* On the car a short WAV read ends the playback: answer only whole reads. */
   while(!audio_whole(&shared->ring,at,n)||(got=audio_read(&shared->ring,at,reply,n))==-2){
+   {unsigned e=at<AUDIO_HEAD?n>AUDIO_HEAD-at?n-(AUDIO_HEAD-at):0:at-AUDIO_HEAD+n;if(!waited)shared->want_at=(unsigned)player_clock();shared->want=e;}
    if(shared->stop||waited++>=500)return EIO;
    delay_ms(4);
   }
+  shared->want=0;
   if(got<0)return EIO;
   if(MsgReply(c->rcvid,got,reply,got)==0&&kind==_IO_XTYPE_NONE)ocb->offset=off+got;
   return _RESMGR_NOREPLY;
@@ -153,7 +157,7 @@ static void *graph(void *unused){
    }else if(type==1||type==5||type==8){event_note(fd,events+i,len,type);die("event",type);}
    if(type==2&&len>=24){
     int64_t pos;memcpy(&pos,events+i+16,8);
-    if(pos>0&&pos<=(shared->audio?12000000:(int64_t)COUNT*1000/shared->rate))shared->position=(unsigned)pos;
+    if(pos>0&&pos<=(shared->audio?12000000:(int64_t)COUNT*1000/shared->rate)){shared->position_at=(unsigned)player_clock();shared->position=(unsigned)pos;}
    }
    /* io-media pads every event to 8 bytes; Audi's own client steps the same way. */
    i+=(int)((len+7u)&~7u);
@@ -261,6 +265,11 @@ int player_audio_write(struct player *p,const void *data,size_t n){
  return audio_append(&p->ring,data,n);
 }
 unsigned player_audio_level(struct player *p){return p->ring.produced-p->ring.consumed;}
+/* silence the player needs now, in bytes (air_hold.h) */
+unsigned player_audio_quiet(struct player *p){
+ unsigned now=(unsigned)player_clock(),want=p->want;
+ return air_quiet(p->ring.produced,want,want?now-p->want_at:0,p->audio,p->position,now-p->position_at);
+}
 struct player *player_start(const unsigned char *cfg,size_t cn,const unsigned char *s,size_t n){
  return launch(cfg,cn,s,n,0,0);
 }

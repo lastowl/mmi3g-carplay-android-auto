@@ -203,7 +203,7 @@ static int limited_link(const struct mmi_phone_snapshot *s){
  return !s->network_present && s->bus==1 && s->mux.in_packet==64 && s->mux.out_packet==64;
 }
 int mmi_phone_mode4(const struct mmi_phone_ops *o,unsigned timeout,struct mmi_phone_run *run){
- struct mmi_phone_snapshot first,current;struct mmi_mode_reply reply;uint64_t initial,start,now;unsigned attempts,unresolved=0;
+ struct mmi_phone_snapshot first,current;struct mmi_mode_reply reply;uint64_t initial,start,now,unread=0;unsigned attempts,unresolved=0;
  if(!o||!run||!o->snapshot||!o->reservation_and_no_owners||!o->request_mode4||!o->now||!o->wait||!timeout||timeout>40000)return MMI_PHONE_QUERY;
  memset(run,0,sizeof *run);memset(&first,0,sizeof first);
  initial=o->now(o->context);if(!initial)return MMI_PHONE_CLOCK;
@@ -246,7 +246,7 @@ int mmi_phone_mode4(const struct mmi_phone_ops *o,unsigned timeout,struct mmi_ph
  run->ambiguous_reply=!(reply.completed&&reply.actual==1);
  start=o->now(o->context);
  if(!start||start<initial)return MMI_PHONE_CLOCK;
- for(attempts=0;attempts<40;attempts++){
+ for(attempts=0;attempts<160;attempts++){
   now=o->now(o->context);if(now<start)return MMI_PHONE_CLOCK;if(now-start>=timeout)break;
   memset(&current,0,sizeof current);run->observations++;
   if(!o->snapshot(o->context,&current)){
@@ -257,12 +257,12 @@ int mmi_phone_mode4(const struct mmi_phone_ops *o,unsigned timeout,struct mmi_ph
     if(current.network_present)return MMI_PHONE_NETWORK;
     /* The phone leaves the bus to change mode, possibly while its descriptors
      * are being read. Only a layout that stays unreadable is a verdict. */
-    unresolved=current.layout_unresolved?unresolved+1:0;
-    if(unresolved)printf("mode4_layout=unresolved seen=%u action=%s\n",unresolved,unresolved<4?"look_again":"stop");
-    if(unresolved>=4)return MMI_PHONE_LAYOUT;
+    if(!current.layout_unresolved)unresolved=0;else if(!unresolved++)unread=now;
+    if(unresolved)printf("mode4_layout=unresolved seen=%u action=%s\n",unresolved,unresolved<4||now-unread<3000?"look_again":"stop");
+    if(unresolved>=4&&now-unread>=3000)return MMI_PHONE_LAYOUT;
    }else unresolved=0;
   }
-  o->wait(o->context,1000);
+  o->wait(o->context,now-start<5000?250:1000); /* back within about a second as a rule */
  }
  return MMI_PHONE_TIMEOUT;
 }
@@ -475,10 +475,13 @@ static int owners_absent(void){
  }
  return 0;
 }
+static void pause_ms(void *,unsigned);static unsigned wait_setting(const char *,unsigned);
 static int guard(void *v,const struct mmi_phone_snapshot *p){
  (void)v;(void)p;
  if(reserved()||owners_absent()){puts("mode_switch=blocked_original_policy_or_owners");return -1;}
- sleep(2);if(reserved()||owners_absent())return -1;
+ /* The second look is for an iPod driver that is just starting. Only when the start script says that Audi's
+  * launcher is closed or behind our gate (MMI_OWNER_PAUSE) can nothing start one, and a short pause is enough. */
+ pause_ms(NULL,wait_setting("MMI_OWNER_PAUSE",2000));if(reserved()||owners_absent())return -1;
  puts("reservation_and_original_owners_guard=passed");return 0;
 }
 static int request_mode4(void *v,const struct mmi_phone_snapshot *p,struct mmi_mode_reply *reply){
@@ -542,7 +545,7 @@ struct bulk {
  pthread_mutex_t lock;int ready,removed,closing;unsigned tx_timeouts,tx_stuck,tx_row;uint64_t last_rx;
  struct bulk_wait tx_wait;
  struct ncm_parameters ntb;
- int rx_reported;
+ int rx_reported,phone_ready; /* phone_ready: it said its network is up */
  int (*setup_bulk)(struct usbd_urb *,_uint32,void *,_uint32);
 };
 static struct bulk *active_bulk;
@@ -736,12 +739,17 @@ static unsigned wait_setting(const char *name,unsigned normal){
 static int notice_wait(struct bulk *b){
  const unsigned limit=wait_setting("MMI_NOTICE_MS",3000);
  struct notice_pipe *q=&b->notice;struct notice_state state;
- uint64_t start=now(NULL),t;unsigned reads=0;
+ uint64_t start=now(NULL),t,said=0;unsigned reads=0;
  memset(&state,0,sizeof state);if(!start)return -1;
  for(;;){
   int rc,ready;_uint32 status=0,n=0;
   if(detached(b))return -1;
   t=now(NULL);if(t<start)return -1;
+  /* Connected, and its speeds came too or 300 ms went by. Not sooner: two real starts on 31 Dec 2026 that stopped
+   * listening at once after "connected" met a silent phone; those that went on listening for 300 ms did not. */
+  if(said && ((state.down&&state.up)||t-said>=300)){
+   printf("ncm_notify=ready reads=%u elapsed_ms=%lu\n",reads,(unsigned long)(t-start));b->phone_ready=1;return notice_cancel(b);
+  }
   if(t-start>=limit || reads>=64){
    printf("ncm_notify=unconfirmed reads=%u elapsed_ms=%lu connected=%u down=%u up=%u\n",
      reads,(unsigned long)(t-start),state.connected,state.down,state.up);
@@ -758,9 +766,7 @@ static int notice_wait(struct bulk *b){
   printf("ncm_notice read=%u bytes=%u connected=%u down=%u up=%u ignored=%u\n",
     reads,(unsigned)n,state.connected,state.down,state.up,state.ignored);
   if(ready<0){puts("ncm_notify_error=malformed");return -1;}
-  if(ready){
-   printf("ncm_notify=ready reads=%u elapsed_ms=%lu\n",reads,(unsigned long)(t-start));return 0;
-  }
+  if(!ready)said=0;else if(!said)said=t;
   if(reads<64 && notice_submit(b))return -1;
  }
 }
@@ -788,6 +794,7 @@ static void close_bulk(struct bulk *b){
  /* Async callback storage remains live until this worker process exits. */
  printf("ncm_owned_pipes_closed result=%d callback_storage=retained_until_process_exit\n",rc);
 }
+#include "hotspot_live.h"
 /* CDC class requests target the selected control interface. */
 static int ncm_set(struct ep0 *e,unsigned req,unsigned iface,unsigned value,unsigned length){
  _uint32 state=0,n=0;
@@ -830,6 +837,7 @@ static int select_network(struct bulk *b,struct context *c,struct mmi_phone_snap
   c->selected_from=current.configuration;c->selected_to=p->network.configuration;
   rc=config(device,(_uint8)p->network.configuration);printf("ncm_select_configuration=%u result=%d\n",p->network.configuration,rc);if(rc)goto done;
  }
+ hot_choose(c,device,p,alternate);
  {
   struct ep0 e;
   rc=alternate(device,(_uint8)p->network.data,0);
@@ -1304,6 +1312,7 @@ static int phone_first(struct context *c,const struct mmi_phone_ops *ops)
 }
 
 /* Included after the real QNX USB/NCM backend; no synthetic modes here. */
+#include "navfile.h"
 #include "carkit_live.h"
 #include "live_service.h"
 #include "music.h"
@@ -1358,7 +1367,7 @@ static void solicit_peer(struct live_net *net){
  printf("nd6_probe=%u output=%d\n",net->probes,(int)e);
 }
 static int live_net_step(struct live_net *net){
- if(poll_bulk(net->b,net)||net->failed)return -1;sys_check_timeouts();solicit_peer(net);return 0;
+ if(poll_bulk(net->b,net)||net->failed)return -1;hot_step();sys_check_timeouts();solicit_peer(net);return 0;
 }
 #include "r8_pair.h"
 static unsigned long since_start(void){
@@ -1460,10 +1469,12 @@ static int pair_write(const char *path,const struct cp_plist *pair){
  }
  memset(b,0,65536);free(b);return rc;
 }
+static int pair_lost; /* the check ended on the cable, before the Trust question was sent */
 static int open_paired_stream(struct cp_phone *phone,struct cp_plist *pair,char **argv,
                             mmi_ld_stream *stream,const char **stage,int enroll){
  unsigned i;char error[192];uint64_t pair_started=now(NULL);
- *stage=begin_stage("phone_pair_check");
+ *stage=begin_stage("phone_pair_check");pair_lost=0;
+ {static int tested;extern int cp_phone_lose_next;const char *e=getenv("MMI_DESK_LOSE");if(e&&!strcmp(e,"1")&&!tested){tested=1;cp_phone_lose_next=1;}}
  for(i=0;i<40;i++){
   uint64_t t=now(NULL);
   int pairing_rc;
@@ -1483,6 +1494,7 @@ static int open_paired_stream(struct cp_phone *phone,struct cp_plist *pair,char 
    /* Ask again next time only if the phone itself refused the remembered trust;
     * a locked phone or a USB hiccup says nothing about it. */
    if(!enroll&&!live_stop&&pairing_rc==CP_LD_OTHER_PHONE&&pair_keep())pair_forget("phone_was_reset");
+   pair_lost=!live_stop&&!cp_ld_pair_asked&&pairing_rc<0&&pairing_rc>CP_LD_REMOTE;
    return 56;
   }
   pause_ms(NULL,2000);
@@ -1574,18 +1586,19 @@ static int display_test(const char *self,long pid){
 int main(int argc,char **argv){
  struct context c;struct mmi_phone_ops ops;struct mmi_phone_run flow;struct live_net *net=NULL;struct bulk *bulk=NULL;
  struct receiver_auth auth;struct cp_phone *phone=NULL;struct cp_usb_info usb;struct mmi_phone_snapshot anchor;
- struct mmi_carkit_live *carkit=NULL;struct mmi_live_service *service=NULL;mmi_ld_stream stream;
+ struct mmi_carkit_live *carkit=NULL;struct mmi_live_service *service=NULL;mmi_ld_stream stream;struct gps_reader *gps=NULL;
  struct cp_wired_config wired;struct cp_airplay_config airplay;struct mmi_video_output output;int output_ready=0;
  struct pairing_memory pairing;struct utsname system;ip6_addr_t peer;char error[192]="",train[96],local[48],*end;
  unsigned char mac[6];unsigned i,count=0,original=0,selected=0;long manager;
  uint64_t start,t,frames=0,heartbeat=0;int oem_seen=0,rc=64,automatic,public_rc=-1,mux_failure=0,restore=0,display_cleanup,removed=0,first_rc;
- int auth_checked=0,local_ready=0,ipv6_ready=0,control_ready=0;
+ int quick=0,auth_checked=0,local_ready=0,ipv6_ready=0,control_ready=0;
  int guard_mode=argc==2&&(!strcmp(argv[1],"--display-guard")||!strcmp(argv[1],"--display-guard-trial"));
  int media_mode=argc==2&&(!strcmp(argv[1],"--media-worker")||!strcmp(argv[1],"--media-probe"));
  int platform_only=argc==2&&!strcmp(argv[1],"--check-platform");
  int display_only=argc==3&&!strcmp(argv[1],"--display-test");
  int notice_only=argc==5&&!strcmp(argv[1],"--notice");
  int android_only=argc==5&&!strcmp(argv[1],"--android"); /* MANAGER CERTIFICATE KEY */
+ int wireless_only=argc==7&&!strcmp(argv[1],"--wireless"); /* MANAGER IDENTITY_DIR CRYPTO SETTINGS DEVICE */
  int settings_only=argc==4&&!strcmp(argv[1],"--settings"); /* MANAGER END_FILE */
  int link_pending=0,auth_rc=0,link_rc=0;const char *auth_stage="startup",*link_stage="usbmux_open";
  const char *stage="startup",*first_stage;FILE *f;
@@ -1610,6 +1623,11 @@ int main(int argc,char **argv){
  }
  if(argc==2&&(!strcmp(argv[1],"--menus-normal")||!strcmp(argv[1],"--menus-quiet"))){extern int mmi_menus_quiet(int);alarm(8);return mmi_menus_quiet(!strcmp(argv[1],"--menus-quiet"))?1:0;}
  if(argc==3&&!strcmp(argv[1],"--busy")){extern int mmi_busy(int);alarm(12);return mmi_busy(atoi(argv[2]));}
+ if(argc==3&&!strcmp(argv[1],"--make-key")){ /* FILE: Android's USB debugging key, made while nothing waits for it */
+  extern int adb_key_make(const char *);struct sched_param sp;struct timespec a,b;int kr;
+  sp.sched_priority=10;sched_setparam(0,&sp);clock_gettime(CLOCK_MONOTONIC,&a);kr=adb_key_make(argv[2]);clock_gettime(CLOCK_MONOTONIC,&b);
+  printf("android_key=%s s=%ld\n",kr?"failed":"made",(long)(b.tv_sec-a.tv_sec));return kr?1:0;
+ }
  if(argc==3&&!strcmp(argv[1],"--volume-watch")){extern int mmi_volume_watch(int);alarm(0);return mmi_volume_watch(atoi(argv[2]));}
  if(argc==3&&!strcmp(argv[1],"--menu-watch")){extern int mmi_panel_watch(const char *);alarm(0);return mmi_panel_watch(argv[2]);}
  if(argc==5&&!strcmp(argv[1],"--replay"))return replay_test(argv[0],argv[2],strtol(argv[3],NULL,10),(unsigned)atoi(argv[4]));
@@ -1625,7 +1643,7 @@ int main(int argc,char **argv){
   printf("phone_back=%s from=%u to=%ld\n",brc?"failed":"done",is.configuration,want);return brc?60:0;
  }
  automatic=argc==6&&!strcmp(argv[1],"--receiver");
- if(automatic||(argc==5&&!strcmp(argv[1],"--android"))){
+ if(automatic||android_only||wireless_only){
   /* The card's launcher starts us at 64. The unit's sound driver takes its interrupts at 63 (io-audio
    * intr_thread_prio=63) and was kept waiting by the picture: the microphone overran all the time
    * (car, 29 Dec). Below it, and above the unit's ordinary programs (10 to 24). Threads and the sound
@@ -1635,7 +1653,7 @@ int main(int argc,char **argv){
   if(!pthread_getschedparam(pthread_self(),&policy,&sp))printf("priority=%d was=%d rc=%d\n",(int)sp.sched_priority,was,rc);
  }
  if(automatic){pthread_t ct;since_start();if(!pthread_create(&ct,NULL,clock_lines,NULL))pthread_detach(ct);}
- if(!display_only&&!notice_only&&!settings_only&&!android_only&&!guard_mode&&!media_mode&&!platform_only&&!(argc==3&&!strcmp(argv[1],"--mic-check"))&&!(argc==2&&(!strcmp(argv[1],"--phone-first")||!strcmp(argv[1],"--speaker-check")||!strcmp(argv[1],"--music-check")||!strcmp(argv[1],"--panel-sample"))) && !automatic &&
+ if(!display_only&&!notice_only&&!settings_only&&!android_only&&!wireless_only&&!guard_mode&&!media_mode&&!platform_only&&!(argc==3&&!strcmp(argv[1],"--mic-check"))&&!(argc==2&&(!strcmp(argv[1],"--phone-first")||!strcmp(argv[1],"--speaker-check")||!strcmp(argv[1],"--music-check")||!strcmp(argv[1],"--panel-sample"))) && !automatic &&
     !(argc==6&&(!strcmp(argv[1],"--run")||!strcmp(argv[1],"--pair-and-run")))){
   puts("usage: mmi-carplay-live --panel-sample | --phone-first | --receiver|--run|--pair-and-run IDENTITY_DIR PRIVATE_PAIR_PLIST CRYPTO_LIBRARY LAYER_MANAGER_PID");return 64;
  }
@@ -1659,13 +1677,13 @@ int main(int argc,char **argv){
  if(argc==2 && !strcmp(argv[1],"--music-check")){alarm(60);return mmi_music_check();}
  if(argc==2 && !strcmp(argv[1],"--panel-sample"))return mmi_panel_sample();
  if(display_only)return display_test(argv[0],strtol(argv[2],NULL,10));
- if(android_only){
-  struct mmi_video_output out;long pid=strtol(argv[2],NULL,10);int arc=0,cleanup;extern int mmi_android(struct mmi_video_output *,const char *,const char *);
+ if(android_only||wireless_only){
+  struct mmi_video_output out;long pid=strtol(argv[2],NULL,10);int arc=0,cleanup;extern int mmi_android(struct mmi_video_output *,const char *,const char *);extern int mmi_air_car(struct mmi_video_output *,const char *,const char *,const char *,const char *);
   if(pid<2)return 64;
   signal(SIGTERM,live_signal);signal(SIGINT,live_signal);signal(SIGALRM,live_signal);
   setvbuf(stdout,NULL,_IOLBF,0);memset(&out,0,sizeof out);
   if(mmi_gf_prepare_guard(argv[0],1))return 61;
-  if(mmi_gf_stream_output(pid,&out,1))arc=44;else arc=mmi_android(&out,argv[3],argv[4]);
+  if(mmi_gf_stream_output(pid,&out,1))arc=44;else arc=wireless_only?mmi_air_car(&out,argv[3],argv[4],argv[5],argv[6]):mmi_android(&out,argv[3],argv[4]);
   cleanup=mmi_gf_stream_cleanup_result();
   printf("session_exit=%d display_cleanup=%d\n",arc,cleanup);
   fflush(stdout);fflush(stderr);_exit(cleanup?61:arc);
@@ -1700,6 +1718,7 @@ int main(int argc,char **argv){
  if(manager>=2 && mmi_gf_prepare_guard(argv[0],automatic)){
   puts("receiver_component_failure=display_guard");return 61;
  }
+ {const char *g=getenv("MMI_GPS");if(automatic&&g&&*g=='1')gps=gps_open(getenv("MMI_GPS_FILE"));}
  /* the status page uses the same layer as the video, from the start */
  if(automatic&&manager>=2&&!mmi_gf_stream_output(manager,&output,automatic)){output_ready=1;mmi_status_attach(&output);}
  if(automatic){
@@ -1870,6 +1889,23 @@ probe_end:
    
    if(auth.accessory)wired.identity=cp_identity_provider(auth.accessory);
    link_rc=open_paired_stream(phone,auth.pair,argv,&stream,&link_stage,auth.first_pair);
+   /* Audi's USB system sometimes calls a write timed out that the phone did get. A fresh channel, once, and only
+    * when nothing was asked or refused yet; the same care as for the public key above. */
+   if(link_rc==56&&pair_lost&&!live_stop){
+    struct mmi_phone_snapshot fresh;struct cp_usb_info next;
+    if(!cp_phone_close(phone)){
+     phone=NULL;pause_ms(NULL,250);
+     if(cp_usb_reopen_safe()&&bound_snapshot(&c,&anchor,&fresh)&&
+        fresh.configuration==usb.configuration&&!active_mux(&fresh,&next)&&
+        next.bus==usb.bus&&next.address==usb.address&&next.generation==usb.generation&&
+        next.interface_number==usb.interface_number&&next.in_address==usb.in_address&&
+        next.out_address==usb.out_address&&!reserved()&&!owners_absent()){
+      error[0]=0;phone=cp_phone_open(&next,error,sizeof error);
+      if(phone){puts("pair_check_again=1 fresh_mux=1");link_rc=open_paired_stream(phone,auth.pair,argv,&stream,&link_stage,auth.first_pair);}
+      else printf("pair_reopen_failed=%s\n",error);
+     }else puts("pair_reopen_skipped=retired_or_device_changed");
+    }
+   }
    if(!link_rc){
     link_pending=1;
     printf("iap2_path=paired_carkit mode=%s order=ncm_first\n",auth_rc?"observe_only":"receiver");
@@ -1886,10 +1922,10 @@ probe_end:
  stage=begin_stage("ipv6_interface");net=calloc(1,sizeof *net);if(!net){rc=31;goto done;}net->b=bulk;lwip_init();
  if(mmi_ncm_stream_init_duplex(&net->stream,flow.phone.network.in_packet,flow.phone.network.out_packet,ethernet_received,net)||!netif_add_noaddr(&net->n,net,ethernet_init,ethernet_input)){rc=31;goto done;}
  if(poll_bulk(bulk,net)){stage=begin_stage("ncm_receive_start");rc=32;goto done;}
- puts("ncm_receive_queued=1");
+ puts("ncm_receive_queued=1");hot_open(&c,&flow.phone);
  net->n.hwaddr_len=6;memcpy(net->n.hwaddr,mac,6);netif_set_default(&net->n);netif_create_ip6_linklocal_address(&net->n,1);netif_set_link_up(&net->n);netif_set_up(&net->n);
  /* A cable with one phone: nobody else can have our address. The usual check for that takes two 1 s timer steps. */
- {const char *e=getenv("MMI_FAST_ADDR");if(e&&!strcmp(e,"1")){netif_ip6_addr_set_state(&net->n,0,IP6_ADDR_PREFERRED);puts("ipv6_address=used_at_once");}}
+ {const char *e=getenv("MMI_FAST_ADDR");quick=e&&(!strcmp(e,"1")||(!strcmp(e,"auto")&&bulk->phone_ready));if(quick){netif_ip6_addr_set_state(&net->n,0,IP6_ADDR_PREFERRED);puts("ipv6_address=used_at_once");}}
  stage=begin_stage("ipv6_neighbor");start=now(NULL);rc=34;
  while(!live_stop&&start&&(t=now(NULL))>=start&&t-start<20000){
   if(carkit && !link_rc && mmi_carkit_live_step(carkit)){
@@ -1901,7 +1937,10 @@ probe_end:
    int ready=count==1 && net->rx && net->tx && ip6_addr_isvalid(netif_ip6_addr_state(&net->n,0));
    if(link_pending && (start_link_due(t,start,ready) || t-start>=wait_setting("MMI_LINK_MS",1800))){
     link_pending=0;
+    /* offered when the car has a position service at all: an old or missing fix (a garage) must not cost the whole session; only fresh ones are sent */
+    {enum gps_state g=gps_latest(gps,NULL,NULL);wired.car_position=g==GPS_OK||g==GPS_STALE||g==GPS_NO_FIX;}if(navfile_on())wired.car_position|=2;printf("car_position_offered=%d\n",wired.car_position);printf("car_position_state=%s\n",gps_state_name(gps_latest(gps,NULL,NULL)));
     carkit=auth_rc?mmi_carkit_live_observer(&stream):mmi_carkit_live_create(&stream,&wired);
+    if(wired.car_position&1)mmi_carkit_live_position(carkit,gps);
     if(!carkit){stage=begin_stage("iap2_link_init");rc=48;break;}
     printf("iap2_begin ncm_pumping=1 neighbor=%d elapsed_ms=%lu\n",ready,(unsigned long)(t-start));
    }
@@ -1909,7 +1948,7 @@ probe_end:
   }
   /* Connecting the quick way, the phone sometimes never opens its network (2 of 8 desk runs): when it does, its first
    * packet is here within 0.3 s. So do not wait 20 s for it: the next try goes the slow way and works. */
-  if(!net->rx&&t-start>=wait_setting("MMI_SILENT_MS",20000)){printf("ipv6_neighbor=phone_silent elapsed_ms=%lu\n",(unsigned long)(t-start));break;}
+  if(!net->rx&&t-start>=wait_setting("MMI_SILENT_MS",quick?4000:20000)){printf("ipv6_neighbor=phone_silent elapsed_ms=%lu\n",(unsigned long)(t-start));break;}
   pause_ms(NULL,5);
  }
  printf("NCM_IPV6_RESULT exit=%d received_ethernet=%u transmitted_ethernet=%u ipv6_neighbor=%u out_not_ready_timeouts=%u real_carplay=0\n",
@@ -1941,7 +1980,7 @@ probe_end:
   t=now(NULL);
   if(!t||t<start){rc=17;break;}
   if(live_stop){stage=begin_stage("stopped");rc=(frames||oem_seen)?0:53;break;}
-  if((!automatic||(!frames&&!oem_seen))&&t-start>=60000){rc=54;break;}
+  if((!automatic||(!frames&&!oem_seen&&!mmi_video_waiting()))&&t-start>=60000){rc=54;break;}
   if(live_net_step(net)){
    if(automatic&&(frames||oem_seen)&&detached(bulk)){puts("receiver_end=phone_disconnected");rc=0;}
    else{stage=begin_stage("ipv6_transport");rc=32;}break;
@@ -1998,7 +2037,7 @@ probe_end:
    (void)previous;
    /* only a phone picture that reached the screen counts, not our own pages */
    if(!phone_seen&&(mmi_gf_stream_phone_shown()||mmi_gf_vcap_active())){phone_seen=1;stage=begin_stage("streaming");puts("receiver_first_frame=1");}
-   if(automatic&&(frames||oem_seen)&&(!heartbeat||t-heartbeat>=5000)){alarm(30);heartbeat=t;}
+   if(automatic&&(frames||oem_seen||mmi_video_waiting())&&(!heartbeat||t-heartbeat>=5000)){alarm(30);heartbeat=t;}
    if(result<0){rc=52;break;}
    if(result>0||mmi_gf_stream_expired()){puts(result>0?"session_stop=service_closed":"session_stop=display_expired");rc=(frames||oem_seen)?0:53;break;}
   }
@@ -2024,11 +2063,11 @@ done:
   printf("control_ncm syn_in=%u syn_ack_out=%u rx_total=%u tx_total=%u tx_timeouts=%u\n",
     net->syn_in,net->syn_ack_out,net->rx,net->tx,bulk->tx_timeouts);
  }
- mmi_live_service_destroy(service);mmi_carkit_live_destroy(carkit);
+ mmi_live_service_destroy(service);mmi_carkit_live_destroy(carkit);gps_close(gps);
  if(stream.close)stream.close(stream.context);
  if(phone&&cp_phone_close(phone)){rc=55;if(!first_rc){first_rc=55;first_stage="usbmux_cleanup";}}
  if(net&&net->n.state==net){netif_set_down(&net->n);netif_set_link_down(&net->n);netif_remove(&net->n);}
- if(bulk)removed=detached(bulk);close_bulk(bulk);
+ hot_close();if(bulk)removed=detached(bulk);close_bulk(bulk);
  if(automatic&&selected&&selected!=original){
   const char *left=getenv("MMI_PHONE_LEFT");FILE *lf;
   if(removed)puts("usb_restore=phone_disconnected");

@@ -6,11 +6,14 @@
 #include <stdio.h>
 #include <string.h>
 #include "start_check.h"
+#include "navfile.h"
+static int nav_on;
 #define CAP 131072u
 struct mmi_carkit_live {
- mmi_ld_stream stream;struct cp_wired *wired;struct iap2_link *link;
+ unsigned plain_ids;mmi_ld_stream stream;struct cp_wired *wired;struct iap2_link *link;
  mmi_csm_parser parser;unsigned char *storage,*output;size_t used;
  uint64_t now,blocked_since;unsigned reported,notices,starts,at_start;uint64_t start_ack,first_available;int failed,start_wait;
+ struct gps_reader *gps;struct gps_carplay place;enum gps_state gps_state;
 };
 static int fail(struct mmi_carkit_live *s){if(s){s->failed=1;cp_wired_close(s->wired);}return -1;}
 static int output(void *v,const unsigned char *p,size_t n){
@@ -19,6 +22,9 @@ static int output(void *v,const unsigned char *p,size_t n){
 }
 static void message(void *v,uint16_t id,const unsigned char *p,size_t n){
  struct mmi_carkit_live *s=v;const char *event=NULL;unsigned bit=0;
+ if((id==0x5201||id==0x5202)&&cp_wired_position(s->wired)){navfile_message(0,id,p,n);return;}
+ if(s->gps&&cp_wired_position(s->wired)&&gps_carplay_message(&s->place,id,p,n)){printf("car_position_asked gga=%d rmc=%d\n",s->place.gga,s->place.rmc);return;}
+ if(s->plain_ids<60){s->plain_ids++;printf("iap2_rx id=%04x bytes=%u\n",id,(unsigned)n);}
  switch(id){
  case 0x4300:if(!s->notices)s->first_available=s->now;++s->notices;event="availability_message";bit=256;break;
  case 0x1d00:event="identification_request";bit=1;break;
@@ -52,7 +58,7 @@ static struct mmi_carkit_live *create_link(const mmi_ld_stream *stream,const str
  if(clock_check(s))goto bad;
  s->storage=malloc(MMI_CSM_MAX_FRAME);s->output=malloc(CAP);
  if(config)s->wired=cp_wired_create(config,s->now);s->link=iap2_link_create(s,output,delivery);
- if(!s->storage||!s->output||(config&&!s->wired)||!s->link||mmi_csm_init(&s->parser,s->storage,MMI_CSM_MAX_FRAME)||iap2_link_start(s->link,1,s->now))goto bad;
+ if(!s->storage||!s->output||(config&&!s->wired)||!s->link||mmi_csm_init(&s->parser,s->storage,MMI_CSM_MAX_FRAME)||iap2_link_start(s->link,!(config&&config->wireless),s->now))goto bad;
  return s;
 bad:mmi_carkit_live_destroy(s);return NULL;
 }
@@ -69,16 +75,39 @@ int mmi_carkit_live_retry(struct mmi_carkit_live *s,int busy){
  if(r>0)printf("iap2_retry=%s since_ack_ms=%lu\n",again?"availability":"idle",(unsigned long)(s->now-s->start_ack));
  return r;
 }
+void mmi_carkit_live_position(struct mmi_carkit_live *s,struct gps_reader *g){if(s&&s->wired)s->gps=g;}
+/* one sentence at a time, only when the link has nothing else to do; one that cannot go out is replaced by the next */
+static int place(struct mmi_carkit_live *s){
+ struct gps_fix f;unsigned number=0;unsigned char b[256];size_t n;int r;enum gps_state g;
+ if(!s->gps||s->start_wait||cp_wired_state(s->wired)!=CP_W_STARTED||!cp_wired_position(s->wired))return 0;
+ g=gps_latest(s->gps,&f,&number);
+ if(g!=s->gps_state){s->gps_state=g;printf("car_position=%s\n",gps_state_name(g));}
+ if(g==GPS_OK)gps_carplay_fix(&s->place,&f,number,s->now);
+ if(!(n=gps_carplay_next(&s->place,b,sizeof b)))return 0;
+ r=iap2_link_send(s->link,10,b,n,s->now);
+ if(!r){static unsigned sent;gps_carplay_sent(&s->place);if(++sent<=4||sent%40==0)printf("car_position_sent_to_iphone=%u\n",sent);}
+ return r<0?-1:0;
+}
 int mmi_carkit_live_step(struct mmi_carkit_live *s){
  const unsigned char *tx;unsigned char rx[8192];size_t n;ptrdiff_t got;int r;
  if(!s||s->failed)return -1;
+ if(s->wired)navfile_tick();
  if(clock_check(s)||(s->wired&&cp_wired_tick(s->wired,s->now))||iap2_link_tick(s->link,s->now))return fail(s);
  if(s->wired&&iap2_link_state(s->link)==IAP2_NORMAL){
   r=cp_wired_take(s->wired,&tx,&n);if(r<0)return fail(s);
+  if(!r&&!nav_on&&!s->start_wait&&cp_wired_state(s->wired)==CP_W_STARTED&&cp_wired_position(s->wired)){
+   static const unsigned char me[2]={0,42};unsigned char body[32],m[64];size_t k,z;int q;
+   nav_on=1;
+   if(navfile_on()){navfile_start();k=mmi_csm_param_encode(body,sizeof body,0,me,2);k+=mmi_csm_param_encode(body+k,sizeof body-k,1,NULL,0);k+=mmi_csm_param_encode(body+k,sizeof body-k,2,NULL,0);
+    z=mmi_csm_encode(m,sizeof m,0x5200,body,k);q=iap2_link_send(s->link,10,m,z,s->now);printf("nav_start bytes=%u result=%d\n",(unsigned)z,q);if(q<0)return fail(s);if(q>0)nav_on=0;}
+  }
+  if(!r&&place(s))return fail(s);
   if(r){
+   static unsigned told;unsigned mid=n>=6?tx[4]*256u+tx[5]:0;
    int start=n>=6&&tx[0]==0x40&&tx[1]==0x40&&tx[4]==0x43&&tx[5]==1;
    r=iap2_link_send(s->link,10,tx,n,s->now);
    if(r<0||(!r&&cp_wired_consume(s->wired)))return fail(s);
+   if(!r&&told<60){told++;printf("iap2_tx id=%04x\n",mid);}
    if(!r){
     if(s->start_wait)puts("iap2_start_ack=not_observed_before_next_send");
     s->start_wait=start;
@@ -107,7 +136,7 @@ int mmi_carkit_live_step(struct mmi_carkit_live *s){
 int mmi_carkit_live_accepted(const struct mmi_carkit_live *s){return s&&(s->reported&16)!=0;}
 struct cp_wired *mmi_carkit_live_wired(struct mmi_carkit_live *s){return s&&!s->failed?s->wired:NULL;}
 void mmi_carkit_live_destroy(struct mmi_carkit_live *s){
- if(!s)return;printf("iap2_summary availability=%u starts=%u\n",s->notices,s->starts);if(s->start_wait)puts("iap2_start_ack=not_observed_at_close");if(s->link)iap2_link_eof(s->link);iap2_link_destroy(s->link);cp_wired_destroy(s->wired);
+ if(!s)return;if(s->wired)navfile_end();nav_on=0;printf("iap2_summary availability=%u starts=%u\n",s->notices,s->starts);if(s->start_wait)puts("iap2_start_ack=not_observed_at_close");if(s->link)iap2_link_eof(s->link);iap2_link_destroy(s->link);cp_wired_destroy(s->wired);
  if(s->storage){memset(s->storage,0,MMI_CSM_MAX_FRAME);free(s->storage);}
  if(s->output){memset(s->output,0,CAP);free(s->output);}memset(s,0,sizeof *s);free(s);
 }

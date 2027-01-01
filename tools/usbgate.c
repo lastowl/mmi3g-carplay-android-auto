@@ -10,7 +10,8 @@
  *     becomes Audi's own program after all, with the launcher's original arguments
  *   - for an iPhone otherwise: becomes Audi's own program at once. So a crash of ours
  *     leaves normal iPod playback.
- * usbgate on|off|status; "on" changes both names or neither. */
+ * usbgate on [PATH]|off|status; "on" changes both names or neither. PATH: where this program lies, when it
+ * is not GATE: at the start of the MMI there is no RAM folder yet, but the disk is there. */
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -29,6 +30,7 @@ static const struct { const char *name, *real; } N[2] = {
 	{ "/usr/sbin/io-audio", "/mnt/ifs-root/usr/sbin/io-audio" },
 	{ "/sbin/io-fs-media", "/mnt/ifs-root/sbin/io-fs-media" },
 };
+static char where[200] = GATE;            /* what the two names point to when the gate is on */
 static volatile sig_atomic_t stop;
 static void on_stop(int s) { stop = s; }
 static void note(const char *what, const char *name, int argc, char **argv)
@@ -57,6 +59,15 @@ static int is(int i, const char *want)
 	if (n < 0) return 0;
 	b[n] = 0; return !strcmp(b, want);
 }
+/* one of ours: a link to a program called usbgate, wherever it lies */
+static int gated(int i)
+{
+	char b[256], *s; int n = readlink(N[i].name, b, sizeof b - 1);
+	if (n <= 0) return 0;
+	b[n] = 0; s = strrchr(b, '/');
+	if (!s || strcmp(s, "/usbgate") || (size_t)n >= sizeof where) return 0;
+	strcpy(where, b); return 1;
+}
 static int point(int i, const char *to)
 {
 	if (is(i, to)) return 0;
@@ -67,13 +78,14 @@ static int point(int i, const char *to)
 static int show(void)
 {
 	int i, on = 0;
-	for (i = 0; i < 2; i++) { int g = is(i, GATE); on += g; printf("%s=%s ", N[i].name, g ? "gate" : is(i, N[i].real) ? "audi" : "other"); }
+	for (i = 0; i < 2; i++) { int g = gated(i); on += g; printf("%s=%s ", N[i].name, g ? "gate" : is(i, N[i].real) ? "audi" : "other"); }
 	printf("owned=%d\n", owned());
 	return on == 2 ? 0 : on ? 2 : 1;
 }
 static int gate(int i, int argc, char **argv)
 {
 	int k, ours = 0;
+	gated(i);                              /* go on from the same file */
 	for (k = 1; k < argc; k++)
 		if (i ? strstr(argv[k], "-dipod,transport=usb") != NULL : strstr(argv[k], "ipod_mount=") != NULL) ours = 1;
 	if (ours && owned()) {
@@ -82,8 +94,8 @@ static int gate(int i, int argc, char **argv)
 		note("holding", h[2], argc, argv);
 		for (k = 0; k < argc && k < 30; k++) { char e[16]; sprintf(e, "GATE_ARG_%d", k); if (setenv(e, argv[k], 1)) break; }
 		if (k != argc) { note("too_many_arguments", h[2], 0, NULL); execv(N[i].real, argv); return 127; }
-		execv(GATE, h);
-		note("exec_failed", GATE, 0, NULL);
+		execv(where, h);
+		note("exec_failed", where, 0, NULL);
 	}
 	if (ours) note("audi", i ? "io-fs-media" : "io-audio", argc, argv);
 	execv(N[i].real, argv);
@@ -123,10 +135,15 @@ int main(int argc, char **argv)
 	if (argc == 3 && !strcmp(argv[1], "hold")) return hold(argv[2]);
 	if (argc == 2 && !strcmp(argv[1], "status")) return show();
 	if (argc == 2 && !strcmp(argv[1], "off")) { int bad = 0; for (i = 0; i < 2; i++) if (point(i, N[i].real)) { printf("off %s: %s\n", N[i].name, strerror(errno)); bad = 1; } show(); return bad; }
-	if (argc == 2 && !strcmp(argv[1], "on")) {
-		if (access(GATE, X_OK)) { puts("gate program missing"); return 1; }
+	if ((argc == 2 || argc == 3) && !strcmp(argv[1], "on")) {
+		if (argc == 3) {
+			const char *s = strrchr(argv[2], '/');
+			if (argv[2][0] != '/' || strlen(argv[2]) >= sizeof where || strcmp(s, "/usbgate")) { puts("PATH must be a whole path ending in /usbgate"); return 2; }
+			strcpy(where, argv[2]);
+		}
+		if (access(where, X_OK)) { puts("gate program missing"); return 1; }
 		for (i = 0; i < 2; i++) if (access(N[i].real, X_OK)) { printf("%s missing\n", N[i].real); return 1; }
-		for (i = 0; i < 2; i++) if (point(i, GATE)) { printf("on %s: %s\n", N[i].name, strerror(errno)); while (i >= 0) { point(i, N[i].real); i--; } show(); return 1; }
+		for (i = 0; i < 2; i++) if (point(i, where)) { printf("on %s: %s\n", N[i].name, strerror(errno)); while (i >= 0) { point(i, N[i].real); i--; } show(); return 1; }
 		show(); return 0;
 	}
 	fprintf(stderr, "usbgate on|off|status\n"); return 2;

@@ -51,6 +51,8 @@ port/aa/aa_tls.c
 port/aa/aa_usb.c
 port/aa/aa_sound.c
 port/aa/aa_live.c
+port/aa/aa_net.c
+port/aa/aa_wifi.c
 port/native/src/auth.c
 port/native/src/der.c
 port/native/src/identity_openssl.c
@@ -86,3 +88,11 @@ port/quiet.c
 port/usb_bound.c
 port/busy.c
 port/volume.c
+port/gps/gps_fix.c
+port/gps/gps_reader.c
+port/gps/gps_carplay.c
+port/dashnav.c
+port/navfile.c
+port/air_live.c
+port/air_car.c
+port/air.c

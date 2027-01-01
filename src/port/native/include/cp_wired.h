@@ -7,7 +7,11 @@ struct cp_wired;
 struct cp_wired_config {
     const char *name,*model,*manufacturer,*serial,*firmware,*hardware;
     unsigned usb_interface;
+    int car_position;   /* offer the car's place to the phone (identification parameter 22) */
     struct cp_identity_provider identity;
+    /* wireless: the link runs over Bluetooth, the phone gets the Wi-Fi details from us; no USB part is offered */
+    int wireless,channel,wpa3; /* wpa3: 0 WPA2 only (not mentioned), 3 WPA2/WPA3 mixed, 4 WPA3 only: LIVI, start message only */
+    unsigned char bluetooth[6];const char *ssid,*password;
 };
 /* One instance per owned CSM channel, serialized calls. No USB configuration changes.
  * Output is queued; take/consume OUTSIDE iAP2 feed callbacks to avoid reentry.
@@ -20,6 +24,8 @@ int cp_wired_consume(struct cp_wired *);
  * IPv6 is a numeric link-local address without a host-specific scope suffix. */
 int cp_wired_endpoint(struct cp_wired *,const char *ipv6,unsigned port,const unsigned char public_key[32],const char *source_version,const char *device_id);
 int cp_wired_repeat(struct cp_wired *);
+/* 1: offered, and the phone did not refuse it */
+int cp_wired_position(const struct cp_wired *);
 int cp_wired_tick(struct cp_wired *,uint64_t);
 enum cp_wired_state cp_wired_state(const struct cp_wired *);
 void cp_wired_close(struct cp_wired *);

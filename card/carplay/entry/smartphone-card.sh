@@ -21,9 +21,29 @@ car_pick() {
     return 0
 }
 # the menus first: the mark goes away when they have been up for 20 seconds
-sleep 40; i=0
-while [ -f $SPT ] && [ $i -lt 60 ]; do sleep 2; i=$((i+1)); done
-i=0; if [ -f /mnt/persistence/smartphone/run.sh ]; then turns=3; else turns=45; fi     # installed: no long wait for a card
+# Earlier than that when our row in the menus says that the menus are up (MENUS); without that mark, as always.
+# Until then only one thing: a phone that is already plugged in waits for us instead of Audi's iPod programs
+# (usbgate, straight from the disk: the RAM folder comes later). It gets them after all as soon as this script or the version it starts is gone.
+A=/mnt/persistence/smartphone; GB=$A/carplay/usbgate; GOWN=/dev/shmem/usbgate.owner; MENUS=/dev/shmem/smartphone-menus
+held=0
+# EARLY 0 in the installed settings.txt: everything as before 0.8.1 (no early gate, the long wait)
+early_off() { grep '^EARLY 0' $A/carplay/settings.txt > /dev/null 2>&1; }
+early_gate() {
+    [ $held = 0 ] && [ -s $A/run.sh ] && [ -s $A/mfi/identity.pk8 ] && [ -f $A/carplay/ok ] && [ -x $A/carplay/usbgate ] || return 0
+    early_off && { held=2; return 0; }
+    grep '^GATE 1' $A/carplay/settings.txt > /dev/null 2>&1 || { held=2; return 0; }
+    held=2; echo $$ > $GOWN
+    if $GB on $GB > /dev/null 2>&1; then held=1; echo "gate=early s=$SECONDS" >> $SPL; else rm -f $GOWN; $GB off > /dev/null 2>&1; echo "gate=early_refused" >> $SPL; fi
+}
+# without the mark: 40 s, and then until the menus have been up for 20 s (SPT gone), two minutes more at most
+while [ ! -f $MENUS ] || early_off; do
+    early_gate
+    [ $SECONDS -ge 160 ] && break
+    [ $SECONDS -ge 40 ] && [ ! -f $SPT ] && break
+    sleep 1
+done
+if [ -f $MENUS ] && ! early_off; then echo "menus=up s=$SECONDS" >> $SPL; sleep 3; else echo "menus=usual_wait s=$SECONDS" >> $SPL; fi
+i=0; if [ -f /mnt/persistence/smartphone/run.sh ]; then turns=1; else turns=45; fi     # installed: no long wait for a card
 while [ $i -lt $turns ]; do
   [ -d /fs/tmpfs/carplay-one ] && { echo "card=started_by_audi" >> $SPL; exit 0; }
   for c in /mnt/sdcard*; do
@@ -38,9 +58,11 @@ while [ $i -lt $turns ]; do
   done
   sleep 2; i=$((i+1))
 done
-echo "card=none" >> $SPL
+echo "card=none s=$SECONDS" >> $SPL
 if car_pick; then
   N="nice -n-55"; $N ls / > /dev/null 2>&1 || N=
   read v < $H/carplay/complete; echo "installed=started version=$v" >> $SPL
   exec $N ksh $H/run.sh $H
 fi
+# nothing of ours to start: the phone belongs to Audi's iPod programs again
+[ $held = 1 ] && { rm -f $GOWN; $GB off > /dev/null 2>&1; echo "gate=given_back" >> $SPL; }

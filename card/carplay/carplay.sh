@@ -30,7 +30,7 @@ GONE=0
 st() { echo "$* t=$SECONDS"; echo "$* t=$SECONDS" >> "$DIR/status.txt"; }
 st "phase=begin train=$(cat /dev/shmem/sw_trainname.txt)"
 # settings, each with a safe default; only these names are read from the file
-FPS=15 LOW_DELAY=0 SLOW_USB=1 MENU=0 REMEMBER=1 MIC_TEST=0 DRAW=changed CHIP=0 SIZE=640x384 ANDROID_SIZE=800x480 MASTER=1 THREAD=1 LINK=0 QUIET=0 GATE=0 PINFRAMES=0 FASTNET=0 SENDTEST=0 DMATEST=0 SEND=gf DECODER=fast DEPTH=32 NIGHT=phone ENTRY=keep WIRELESS=0 MAX_SESSIONS=20
+GPS=0 NAV=0 INTERNET=0 ANDROID_INTERNET=0 FPS=15 LOW_DELAY=0 SLOW_USB=1 MENU=0 REMEMBER=1 MIC_TEST=0 DRAW=changed CHIP=0 SIZE=640x384 ANDROID_SIZE=800x480 MASTER=1 THREAD=1 LINK=0 QUIET=0 GATE=0 PINFRAMES=0 FASTNET=1 SENDTEST=0 DMATEST=0 SEND=gf DECODER=fast DEPTH=32 NIGHT=phone ENTRY=keep WIRELESS=0 MAX_SESSIONS=20
 # what was chosen on the settings page; only these, whatever else is in the file
 USERSET=$SD/user-settings.txt
 user_settings() {
@@ -40,6 +40,11 @@ user_settings() {
             SIZE=800x480|SIZE=720x432|SIZE=640x384) SIZE=$V ;;
             ANDROID_SIZE=800x480|ANDROID_SIZE=640x384) ANDROID_SIZE=$V ;;
             NIGHT=phone|NIGHT=[01]) NIGHT=$V ;;
+            GPS=[01]) GPS=$V ;;
+            NAV=[01]) NAV=$V ;;
+            INTERNET=[01]) INTERNET=$V ;;
+            ANDROID_INTERNET=[01]) ANDROID_INTERNET=$V ;;
+            AIR=[01]) AIR=$V ;;
         esac
     done < "$USERSET"
 }
@@ -72,21 +77,29 @@ while read K V; do
         NIGHT=phone|NIGHT=[01]) NIGHT=$V ;;
         ENTRY=keep|ENTRY=install|ENTRY=remove) ENTRY=$V ;;
         WIRELESS=[01]) WIRELESS=$V ;;
+        GPS=[01]) GPS=$V ;;
+        NAV=[01]) NAV=$V ;;
+        INTERNET=[01]) INTERNET=$V ;;
+        ANDROID_INTERNET=[01]) ANDROID_INTERNET=$V ;;
+        # wireless CarPlay, off unless chosen
+        AIR=[01]) AIR=$V ;;
     esac
 done < "$1"
 }
+AIR=0
 read_settings "$SRC/settings.txt"
 [ $INSTALLED = 1 ] && { LINK=0; MIC_TEST=0; SENDTEST=0; DMATEST=0; WIRELESS=0; ENTRY=keep; MAX_SESSIONS=100000; }
 # MODE run: nothing is installed, the row in the source list neither
 [ $INSTALLED = 0 ] && [ "$CARMODE" = run ] && ENTRY=keep
 read VERSION < "$SRC/version.txt"; st "version=$VERSION installed=$INSTALLED mode=${CARMODE:-none}"
-say_settings() { st "settings fps=$FPS low_delay=$LOW_DELAY slow_usb=$SLOW_USB menu=$MENU remember=$REMEMBER mic_test=$MIC_TEST draw=$DRAW size=$SIZE android_size=$ANDROID_SIZE master=$MASTER thread=$THREAD link=$LINK quiet=$QUIET gate=$GATE pinframes=$PINFRAMES fastnet=$FASTNET sendtest=$SENDTEST dmatest=$DMATEST send=$SEND decoder=$DECODER depth=$DEPTH night=$NIGHT entry=$ENTRY wireless=$WIRELESS"; }
+say_settings() { st "settings air=$AIR gps=$GPS nav=$NAV internet=$INTERNET android_internet=$ANDROID_INTERNET fps=$FPS low_delay=$LOW_DELAY slow_usb=$SLOW_USB menu=$MENU remember=$REMEMBER mic_test=$MIC_TEST draw=$DRAW size=$SIZE android_size=$ANDROID_SIZE master=$MASTER thread=$THREAD link=$LINK quiet=$QUIET gate=$GATE pinframes=$PINFRAMES fastnet=$FASTNET sendtest=$SENDTEST dmatest=$DMATEST send=$SEND decoder=$DECODER depth=$DEPTH night=$NIGHT entry=$ENTRY wireless=$WIRELESS"; }
 say_settings
 # Restarting Audi's menus froze the car (28 Dec), so the car never does it,
 # whatever settings.txt says. Only the desk emulator has this file.
 if [ "$MENU" = 1 ] && [ ! -f /dev/shmem/mmi-desk ]; then MENU=0; st "menu=not_in_the_car"; fi
 RAM=/fs/tmpfs/carplay
 REQ=/dev/shmem/smartphone-open       # the menu row was pressed
+NOPHONE=/dev/shmem/smartphone-nophone
 REQB=/dev/shmem/carplay-buttons       # MENU twice
 asked() { [ -f "$REQ" ] || [ -f "$REQB" ] || [ -f "$RAM/link/again" ]; }
 if [ -d "$RAM" ]; then st "already_running=1"; exit 75; fi
@@ -105,6 +118,7 @@ lim() {
     rm -f "$RAM/lim.done"
     ( "$@"; echo $? > "$RAM/lim.done" ) & lp=$!
     li=0
+    [ -x "$RAM/snooze" ] && "$RAM/snooze" 1000 "$RAM/lim.done" && li=0
     while [ ! -s "$RAM/lim.done" ] && [ "$li" -lt "$lt" ]; do sleep 1; li=$((li+1)); done
     [ -s "$RAM/lim.done" ] && { read lr < "$RAM/lim.done"; return $lr; }
     kill -9 $lp 2>/dev/null; st "time_limit=$1"; return 99
@@ -244,12 +258,12 @@ why() {
 GATED=0; PLEFT=$RAM/phone-left.txt; GB=/fs/tmpfs/usbgate; GOWN=/dev/shmem/usbgate.owner
 gate_on() {
     [ "$GATE" = 1 ] || return 0
-    rm -f "$GOWN" /dev/shmem/usbgate.log
-    cp "$SRC/usbgate" $GB.new && chmod 755 $GB.new && mv $GB.new $GB || { rm -f $GB.new; st "gate=copy_failed using=old_way"; return 0; }
+    rm -f /dev/shmem/usbgate.log
+    cp "$SRC/usbgate" $GB.new && chmod 755 $GB.new && mv $GB.new $GB || { rm -f $GB.new "$GOWN"; st "gate=copy_failed using=old_way"; return 0; }
     lim 8 $GB on > "$DIR/gate.txt" 2>&1; gr=$?
-    if [ "$gr" = 0 ]; then echo $$ > "$GOWN"; GATED=1; MMI_PHONE_LEFT=$PLEFT; export MMI_PHONE_LEFT; st "gate=on"; return 0; fi
+    if [ "$gr" = 0 ]; then echo $$ > "$GOWN"; [ -s "$GOWN" ] || st "gate=NO_OWNER"; GATED=1; MMI_PHONE_LEFT=$PLEFT; export MMI_PHONE_LEFT; st "gate=on"; return 0; fi
     # refused by this MMI: what was changed is put back by the program itself; once more to be sure
-    lim 8 $GB off >> "$DIR/gate.txt" 2>&1; st "gate=refused rc=$gr off_rc=$? using=old_way"
+    rm -f "$GOWN"; lim 8 $GB off >> "$DIR/gate.txt" 2>&1; st "gate=refused rc=$gr off_rc=$? using=old_way"
 }
 gate_off() {
     [ "$GATED" = 1 ] || return 0
@@ -352,7 +366,7 @@ menus_normal() {
     done
     CONTROLS=NOT_RESTORED; QUIET=0; st "controls=NOT_RESTORED restart_mmi=needed"; return 1
 }
-receiver_pid() { rq=$(find_pid 'mmi-carplay-live.*--receiver'); [ -n "$rq" ] || rq=$(find_pid 'mmi-carplay-live.*--android'); echo $rq; }
+receiver_pid() { rq=$(find_pid 'mmi-carplay-live.*--receiver'); [ -n "$rq" ] || rq=$(find_pid 'mmi-carplay-live.*--android'); [ -n "$rq" ] || rq=$(find_pid 'mmi-carplay-live.*--wireless'); echo $rq; }
 # ask it to stop, give it $1 seconds, then close it. The phone and the USB launcher
 # are not touched before it is gone. Sets RECEIVER.
 receiver_stop() {
@@ -364,6 +378,7 @@ receiver_stop() {
     RECEIVER=would_not_close; st "receiver=would_not_close"; return 1
 }
 cleanup() {
+    [ "$AIRON" = 1 ] && air_stop
     [ "$WSTOP" = 1 ] && w_back
     link_off
     if [ -n "$CHILD" ]; then RECEIVER=ended; receiver_stop 20; menus_normal; fi
@@ -372,13 +387,13 @@ cleanup() {
     result
     [ -n "$RNG" ] && kill -TERM $RNG 2>/dev/null
     [ -n "$WATCH" ] && kill -TERM $WATCH 2>/dev/null
-    rm -f "$REQ" "$REQB"
+    rm -f "$REQ" "$REQB" $NOPHONE
     rm -R -f "$RAM"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$RAM" || exit 73
-for f in mmi-carplay-live libmmi-tlscrypto.so random usbwatch toneplay tone880.wav plug.wav done.wav; do
+for f in snooze mmi-carplay-live libmmi-tlscrypto.so random usbwatch toneplay tone880.wav plug.wav done.wav; do
     cp "$SRC/$f" "$RAM/$f" || { st "copy_failed=$f"; exit 70; }
     chmod 700 "$RAM/$f"
 done
@@ -432,20 +447,28 @@ fi
 MMI_REQUEST=$REQ; export MMI_REQUEST      # during a session our program answers the menu row
 MMI_USB_HELD=1 MMI_R8_PAIR=1 MMI_PAIR_SAVE=1 MMI_PAIR_PROBE=0
 FRESH=1; BESTWAY=burst; BESTDEPTH=32
-give_settings() { MMI_FPS=$FPS MMI_LOW_DELAY=$LOW_DELAY MMI_SLOW_USB=$SLOW_USB MMI_DRAW=$DRAW MMI_SIZE=$SIZE MMI_ANDROID_SIZE=$ANDROID_SIZE MMI_MASTER=$MASTER MMI_DRAW_THREAD=$THREAD MMI_QUIET=0; [ "$QUIET" = 1 ] && MMI_QUIET=1
+give_settings() { MMI_GPS=$GPS MMI_NAV=$NAV MMI_INTERNET=$INTERNET MMI_ANDROID_DEBUG=0 MMI_FPS=$FPS MMI_LOW_DELAY=$LOW_DELAY MMI_SLOW_USB=$SLOW_USB MMI_DRAW=$DRAW MMI_SIZE=$SIZE MMI_ANDROID_SIZE=$ANDROID_SIZE MMI_MASTER=$MASTER MMI_DRAW_THREAD=$THREAD MMI_QUIET=0; [ "$QUIET" = 1 ] && MMI_QUIET=1
+    # Android gives its internet through USB debugging, with a choice of its own; the key for it stays in the car
+    [ "$PHONE" = android ] && MMI_INTERNET=$ANDROID_INTERNET MMI_ANDROID_DEBUG=$ANDROID_INTERNET
+    case "$PHONE" in air*) MMI_INTERNET=0 ;; esac     # the iPhone is on the car's Wi-Fi: its internet does not come this way
     MMI_FRAME_REF=$PINFRAMES; MMI_SEND=$SEND; [ "$SEND" = auto ] && MMI_SEND=$BESTWAY; MMI_DECODER=$DECODER; MMI_NIGHT=$NIGHT; MMI_DEPTH=$DEPTH; [ "$DEPTH" = auto ] && MMI_DEPTH=$BESTDEPTH
-    if [ "$FASTNET" = 1 ] && [ "$FRESH" = 1 ]; then MMI_NOTICE_MS=300 MMI_LINK_MS=1800 MMI_FAST_ADDR=1 MMI_SILENT_MS=4000; else MMI_NOTICE_MS=3000 MMI_LINK_MS=1800 MMI_FAST_ADDR=0 MMI_SILENT_MS=20000; fi; }
+    if [ "$FASTNET" = 1 ] && [ "$FRESH" = 1 ]; then MMI_NOTICE_MS=3000 MMI_LINK_MS=1800 MMI_FAST_ADDR=auto MMI_SILENT_MS=4000; else MMI_NOTICE_MS=3000 MMI_LINK_MS=1800 MMI_FAST_ADDR=0 MMI_SILENT_MS=20000; fi; }
 give_settings
 MMI_USER_SETTINGS=$USERSET; read MMI_VERSION < "$SRC/version.txt"; export MMI_USER_SETTINGS MMI_VERSION
-export MMI_USB_HELD MMI_R8_PAIR MMI_PAIR_SAVE MMI_PAIR_PROBE MMI_FPS MMI_LOW_DELAY MMI_SLOW_USB MMI_DRAW MMI_SIZE MMI_ANDROID_SIZE MMI_MASTER MMI_DRAW_THREAD MMI_QUIET MMI_FRAME_REF MMI_SEND MMI_DECODER MMI_NIGHT MMI_DEPTH MMI_NOTICE_MS MMI_LINK_MS MMI_FAST_ADDR MMI_SILENT_MS
+# Audi's menus read this file: "online" as long as the program keeps writing it. Never left over from before.
+MMI_ONLINE_FILE=/dev/shmem/smartphone-online; rm -f "$MMI_ONLINE_FILE"; MMI_ADB_KEY=$SD/android/adbkey
+export MMI_ONLINE_FILE MMI_ADB_KEY MMI_ANDROID_DEBUG
+export MMI_GPS MMI_NAV MMI_INTERNET MMI_USB_HELD MMI_R8_PAIR MMI_PAIR_SAVE MMI_PAIR_PROBE MMI_FPS MMI_LOW_DELAY MMI_SLOW_USB MMI_DRAW MMI_SIZE MMI_ANDROID_SIZE MMI_MASTER MMI_DRAW_THREAD MMI_QUIET MMI_FRAME_REF MMI_SEND MMI_DECODER MMI_NIGHT MMI_DEPTH MMI_NOTICE_MS MMI_LINK_MS MMI_FAST_ADDR MMI_SILENT_MS
 
 # is an iPhone plugged in? $1 = seconds to look
 PHONE=iphone
 phone_here() {
     rm -f "$RAM/usb.txt"
-    "$RAM/usbwatch" "$1" 1 > "$RAM/usb.txt" 2>&1 & w=$!
+    # its answer goes to a file of its own at the end, so a phone that is there is known within a fraction of a second
+    rm -f "$RAM/usb.end"; ( "$RAM/usbwatch" "$1" 0 > "$RAM/usb.txt" 2>&1; echo $? > "$RAM/usb.end" ) & w=$!
     i=0
-    while [ "$i" -lt $(($1+3)) ]; do grep 'usbwatch=' "$RAM/usb.txt" > /dev/null 2>&1 && break; sleep 1; i=$((i+1)); done
+    while [ "$i" -lt $(($1+3)) ]; do "$RAM/snooze" 1000 "$RAM/usb.end" && break; [ "$2" = ask ] && [ "$i" -ge 1 ] && { asked || [ -s "$AIRD/iphone" ] || [ -s "$AIRD/android" ]; } && break; i=$((i+1)); done
+    [ -s "$RAM/usb.end" ] || { wu=$(find_pid 'carplay/usbwatch '); [ -n "$wu" ] && kill -9 $wu 2> /dev/null; }
     kill -9 $w 2>/dev/null
     PHONE=iphone; grep APPLE "$RAM/usb.txt" > /dev/null && return 0
     [ -s "$SD/android/cert.pem" ] && [ -s "$SD/android/key.pem" ] && grep ANDROID "$RAM/usb.txt" > /dev/null || return 1
@@ -467,8 +490,8 @@ close_ipod() {
             if [ "$ct" = 0 ]; then st "ipod_helper_asked=$PI"; kill -TERM $PI
             else st "ipod_helper_forced=$PI"; kill -9 $PI; fi
         done < "$RAM/ipod.txt"
-        # one second is enough for a program that listens; the other is forced next
-        sleep 1; ct=$((ct+1))
+        # 0.3 s is enough for a program that listens; the other is forced next
+        "$RAM/snooze" 300 || sleep 1; ct=$((ct+1))
     done
     st "ipod_helpers=still_running"; return 1
 }
@@ -527,6 +550,8 @@ page() {
     {
         if [ "$VIDEO" = chip ]; then echo "Video: trying the car's video chip"; else echo "Video: ready"; fi
         if [ "$PHONE" = android ]; then echo "Phone: Android"
+        elif [ "$PHONE" = air ]; then echo "Phone: iPhone, wireless"
+        elif [ "$PHONE" = airdroid ]; then echo "Phone: Android, wireless"
         elif [ "$np" = 0 ]; then echo "Trust: no phone saved yet"; else echo "Trust: $np phone(s) saved on the card"; fi
         echo "Attempt $1 of 2, session $((S+1))"
         echo "MENU twice: CarPlay / Android Auto.  MENU once: Audi's screens."
@@ -534,11 +559,24 @@ page() {
 }
 program() {
     if [ "$PHONE" = android ]; then MMI_TLS_LIBRARY="$RAM/libmmi-tlscrypto.so" "$RAM/mmi-carplay-live" --android "$MANAGER" "$SD/android/cert.pem" "$SD/android/key.pem"
+    elif [ "$PHONE" = air ]; then MMI_AIR_IF=$AIRIF MMI_TLS_LIBRARY="$RAM/libmmi-tlscrypto.so" "$RAM/mmi-carplay-live" --wireless "$MANAGER" "$ID" "$RAM/libmmi-tlscrypto.so" "$AIRD/settings" /dev/spp1
+    elif [ "$PHONE" = airdroid ]; then MMI_TLS_LIBRARY="$RAM/libmmi-tlscrypto.so" MMI_ANDROID_AIR=$AIRIP:5288 MMI_ANDROID_BT=/dev/spp0 MMI_ANDROID_WIFI="$AIRD/settings" "$RAM/mmi-carplay-live" --android "$MANAGER" "$SD/android/cert.pem" "$SD/android/key.pem"
     else "$RAM/mmi-carplay-live" --receiver "$ID" "$PAIR" "$RAM/libmmi-tlscrypto.so" "$MANAGER"; fi
+}
+# Android's debugging key takes minutes to make the first time. Made as soon as the choice is on, phone or no phone, by a
+# program of its own at low priority that goes on through sessions; a session waits for it.
+key_early() {
+    [ -s "$MMI_ADB_KEY" ] && return
+    ki=$ANDROID_INTERNET; [ -s "$USERSET" ] && { grep '^ANDROID_INTERNET 1' "$USERSET" > /dev/null && ki=1; grep '^ANDROID_INTERNET 0' "$USERSET" > /dev/null && ki=0; }
+    [ "$ki" = 1 ] && [ -d "$SD/android" ] || return
+    [ -n "$MMI_ADB_KEY_MAKER" ] && kill -0 $MMI_ADB_KEY_MAKER 2> /dev/null && return
+    MMI_TLS_LIBRARY="$RAM/libmmi-tlscrypto.so" "$RAM/mmi-carplay-live" --make-key "$MMI_ADB_KEY" > "$DIR/android-key.txt" 2>&1 &
+    MMI_ADB_KEY_MAKER=$!; export MMI_ADB_KEY_MAKER; st "android_key=being_made"
 }
 session() {
     link_take
-    user_settings; give_settings; [ "$MMI_FAST_ADDR" = 1 ] && st "fastnet=this_session"; FRESH=0
+    user_settings; give_settings; key_early; [ "$MMI_FAST_ADDR" = auto ] && st "fastnet=this_session"; FRESH=0
+    [ "$PHONE" = android ] && st "android_internet_chosen=$MMI_ANDROID_DEBUG"
     S=$((S+1)); [ -n "$LOG" ] && rm -f "$LOG"
     LOG=$RAM/session-$S.txt; KEEP=$DIR/session-$S.txt
     MMI_VIDEO=$VIDEO; MMI_STATUS_FILE=$RAM/page.txt; export MMI_VIDEO MMI_STATUS_FILE
@@ -585,7 +623,8 @@ session() {
         e=$((e+1))
         if [ "$e" -ge 5 ]; then
             e=0
-            grep '^mux_release=device' "$LOG" > /dev/null && { over=$((over+1)); [ "$over" -ge 4 ] && break; }
+            # a second try lets go of the phone too, then says fresh_mux=1 and goes on: that is not the end
+            [ "$(grep -c '^mux_release=device' "$LOG")" -gt "$(grep -c 'fresh_mux=1' "$LOG")" ] && { over=$((over+1)); [ "$over" -ge 4 ] && break; }
         fi
     done
     RECEIVER=ended
@@ -669,15 +708,19 @@ entry() {
 [ "$ENTRY" = keep ] || entry
 WSTOP=0; WDONE=0; WTOLD=0
 [ -f /dev/shmem/smartphone-start.txt ] && while read sl; do st "this_start $sl"; done < /dev/shmem/smartphone-start.txt
-LOOK=$((1-INSTALLED)); WLOOK=0; cp "$SRC/wireless/wireless.sh" "$RAM/wireless.sh" && . "$RAM/wireless.sh" || { WIRELESS=0; LOOK=0; }
+LOOK=$((1-INSTALLED)); WLOOK=0; cp "$SRC/wireless/wireless.sh" "$RAM/wireless.sh" && . "$RAM/wireless.sh" || { WIRELESS=0; LOOK=0; AIR=0; }
+# wireless CarPlay itself; without its file everything works as before
+AIRON=0; AIRLIB="@AIRLIB@"; cp "$SRC/wireless/air.sh" "$RAM/air.sh" && . "$RAM/air.sh" || { AIR=0; air_round() { :; }; air_here() { return 1; }; air_stop() { :; }; air_done() { :; }; }
 watch_on
 st "phase=ready menu_twice_watch=$WATCH"
 [ $INSTALLED = 1 ] && { [ -f "$SRC/ok" ] || echo 1 > "$SRC/ok"; rm -f "$SD/trying"; }
 beep plug 4
 ready=1
+key_early
 # the menu row was pressed with no phone plugged in: say so, with what we know
 notice() {
     rm -f "$RAM/page-end"; menus_page=1
+    : > $NOPHONE       # the dash says "Phone not connected" as long as the page is there
     ( MMI_QUIET=1; [ "$QUIET" = 0 ] && MMI_QUIET=0; export MMI_QUIET; exec "$RAM/mmi-carplay-live" --settings "$MANAGER" "$RAM/page-end" > "$DIR/settings.txt" 2>&1 ) & np=$!
     n=0
     # it ends by itself after a minute without a touch; a phone, a pulled card or another press of the row ends it too
@@ -686,8 +729,8 @@ notice() {
         card_here || : > "$RAM/page-end"
         n=$((n+1)); [ "$n" -ge 400 ] && { kill -TERM $np; sleep 3; kill -9 $np; break; } 2> /dev/null
     done
-    wait $np; st "settings_page rc=$? $(grep settings_end= "$DIR/settings.txt")"; rm -f "$RAM/page-end" "$REQ" "$REQB"
-    menus_normal
+    wait $np; st "settings_page rc=$? $(grep settings_end= "$DIR/settings.txt")"; rm -f "$RAM/page-end" "$REQ" "$REQB" $NOPHONE
+    menus_normal; key_early
 }
 # The copy engine test: only after CarPlay worked, only with the phone out, only when asked
 # with MENU twice, once. It drives hardware directly, so everything is saved first.
@@ -725,7 +768,8 @@ told=0; idle=0; pend=0; DROPS=0
 while [ "$S" -lt "$MAX_SESSIONS" ] && [ "$GONE" = 0 ] && card_here; do
     # a session that left the knob dead or itself running: no other one after it
     if [ "$CONTROLS" != normal ] || [ "$RECEIVER" = would_not_close ]; then st "phase=stopped_for_safety restart_mmi=needed"; beep done 3; break; fi
-    if ! phone_here 4; then
+    # "ask": a press on our row ends the wait, so the settings page comes at once
+    if ! phone_here 4 ask; then
         [ "$ready" = 0 ] && { st "phase=phone_unplugged"; rm -f "$PLEFT"; FRESH=1; give_settings; [ "$QUIET" = 2 ] && [ "$PSHOWN" = 1 ] && { QUIET=1; give_settings; st "quiet=on_from_next_session"; }; }
         ready=1
         # after CarPlay, once: say that the wireless check can be started now
@@ -743,12 +787,22 @@ while [ "$S" -lt "$MAX_SESSIONS" ] && [ "$GONE" = 0 ] && card_here; do
             rm -f "$REQ" "$REQB"
             if [ "$DMATEST" = 1 ] && [ "$DMADONE" = 0 ] && [ "$PSHOWN" = 1 ] && [ -x "$RAM/sendtest" ]; then dma_test
             elif [ "$WIRELESS" = 1 ] && [ "$WDONE" = 0 ] && [ "$twice" = 1 ]; then WDONE=1; wireless_test; rm -f "$REQ" "$REQB"
-            else notice; fi
+            else notice; AIRPAUSE=0; fi      # looked at our page: wireless may try again at once
         fi
         # about 40 s without a phone: Bluetooth has had time to connect by itself
         [ "$LOOK" = 1 ] && { WLOOK=$((WLOOK+1)); [ "$WLOOK" -ge 20 ] && { LOOK=0; w_look & }; }
-        sleep 2; continue
+        air_round
+        if ! asked && air_here; then
+            st "phase=wireless_phone"; told=0
+            page 1; session; air_done; PHONE=iphone
+            : > /dev/shmem/smartphone-gone
+            rm -f "$REQ" "$REQB" /dev/shmem/smartphone-showing /dev/shmem/smartphone-siri /dev/shmem/smartphone-front /dev/shmem/smartphone-left
+            sleep 2; continue
+        fi
+        asked || sleep 1; continue
     fi
+    # a phone on the cable: nobody is called over Bluetooth meanwhile
+    [ "$AIRON" = 1 ] && : > "$AIRD/hold"
     if [ "$ready" = 0 ] && ! asked; then
         [ "$told" = 0 ] && { told=1; st "phase=waiting_for_replug_or_menu"; }
         sleep 2; continue
@@ -757,7 +811,7 @@ while [ "$S" -lt "$MAX_SESSIONS" ] && [ "$GONE" = 0 ] && card_here; do
     rm -f "$REQ" "$REQB"; ready=0; told=0
     st "phase=phone_seen"
     # if it will not close, try the session anyway: our program checks for itself
-    hold || st "usb_launcher=still_running going_on=1"
+    MMI_OWNER_PAUSE=300; hold || { st "usb_launcher=still_running going_on=1"; MMI_OWNER_PAUSE=2000; }; export MMI_OWNER_PAUSE
     # closing them can make the phone drop off for a moment: wait until it is back
     close_ipod; [ "$ct" -gt 0 ] && phone_here 6
     page 1; session
@@ -790,6 +844,7 @@ while [ "$S" -lt "$MAX_SESSIONS" ] && [ "$GONE" = 0 ] && card_here; do
         DROPS=$((DROPS+1))
         if [ "$DROPS" -le 3 ] && phone_here 6; then ready=1; st "phone=back_after_drop n=$DROPS"; fi
     fi
+    [ "$AIRON" = 1 ] && rm -f "$AIRD/hold"
     [ "$shown" = 0 ] && beep done 3
 done
 card_here || card_gone

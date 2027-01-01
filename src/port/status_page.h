@@ -7,6 +7,7 @@
  * layer over with its first picture. */
 /* before the first stage: the steps of an Android phone instead of an iPhone's */
 void mmi_status_android(void);
+void mmi_status_wireless(void);
 void mmi_status_attach(struct mmi_video_output *out);
 void mmi_status_stage(const char *stage);
 void mmi_status_finish(int rc,const char *stage,int hurry);

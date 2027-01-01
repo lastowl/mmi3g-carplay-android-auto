@@ -1,26 +1,40 @@
 # CarPlay / Android Auto for the Audi MMI 3G+
 
-Wired CarPlay and wired Android Auto on a stock MMI 3G+ (HN+), through the car's own AMI USB cable. No hardware changes.
+CarPlay and Android Auto on a stock MMI 3G+ (HN+), by cable through the car's own AMI socket or wireless through the car's own Bluetooth and Wi-Fi. No hardware changes.
 
-**Version 0.6, early.** Made and tested in one car: a 2014 Audi A6 (C7) with MMI touchpad, firmware `HN+R_EU_AU_K0942_4`, 800x480, Bose. Test only while parked, and at your own risk.
+**Version 0.9.** Made and tested in one car: a 2014 Audi A6 (C7) with MMI touchpad, firmware `HN+R_EU_AU_K0942_4`, 800x480, Bose. Test only while parked, and at your own risk.
 
-## Working in the car
-- Wired CarPlay with live picture, music and Siri
-- Wired Android Auto with live picture, sound and voice assistant
-- Own entry in the MMI and dash source lists; CarPlay / Android Auto opens when the phone connects
-- The knob and BACK control the phone; the other buttons switch the MMI as usual
-- Runs from the SD card without installing, or installs so that no card is needed. The card also updates and removes it
-- A settings page with picture size, day or night, and more
+## What works
+
+| | In the car | Only on the desk so far |
+|---|---|---|
+| CarPlay by cable: picture, music, Siri | yes | |
+| Android Auto by cable: picture, sound, voice assistant | yes | |
+| **Wireless CarPlay** (new) | yes, one car and one short session: picture, music, knob | Siri; connecting again after a session |
+| **Wireless Android Auto** (new) | not tried yet | picture, music, knob and connecting again with a real phone, with a Mac as the car |
+| Own entry in the MMI and dash source lists; opens when the phone connects | yes | |
+| Knob and BACK control the phone; the other buttons switch the MMI as usual | yes | |
+| Runs from the SD card, or installs so that no card is needed. The card also updates and removes it | yes | |
+| Settings page: picture size, day or night, wireless and more | yes | |
+
+Also new since 0.6, each with its own setting and off by default: the car's GPS for the phone, the phone's directions in the dash, and the phone's internet for the MMI.
+
+## Wireless
+Off by default. It needs version 0.9 **installed** (not only run from the card), firmware `HN+R_EU_AU_K0942_4`, and the MMI's own Wi-Fi switched on with a password. Then: **More settings**, **Connect phones without the cable**. See `docs/WIRELESS.md`.
+
+While wireless is on, the MMI runs a changed copy of its own Bluetooth program from memory. Audi's files are not touched, and a restart with the setting off brings the original back.
 
 ## Known problems
-- While CarPlay plays, the dash still shows the previous source (for example AUX) as connected. The sound is right.
-- Not tested yet: long drives, and any car or firmware other than the one above.
+- Wireless CarPlay draws fewer pictures a second than the cable (about 16 against 24 in our car).
+- The first try by cable sometimes fails; it tries again by itself.
+- Not tested: calls and Bluetooth music while wireless is on, long drives, and any car or firmware other than the one above.
+- Google Maps and Google Earth in the MMI stay blocked; the phone's internet does not bring them back.
 
 ## What is not included
-- **No Apple accessory certificate (MFi).** The iPhone asks for one, so CarPlay does not start without it. Do not share yours.
-- **No Android Auto head unit certificate.**
-- **No files from Audi or QNX.** The menu entry is built by patching the menu file of your own unit.
-- **No ready-made SD card.** This is the source. The card scripts also expect small files that are not here; see `docs/BUILDING.md`.
+- **No Apple accessory certificate (MFi).** The iPhone asks for one, so CarPlay does not start without it. You have to add your own as `identity.pk8` and `certificate.p7b`. We do not ship or link to anyone else's: it is another company's private key. Android Auto does not need it.
+- **No Android Auto head unit certificate.** Android Auto needs its own, `cert.pem` and `key.pem`.
+- **No files from Audi, and none of QNX's own programs or libraries.** The menu entry and the Bluetooth part are made by patching the files of your own unit.
+- **No ready-made SD card.** The release has our compiled programs, but a card also needs the files above. `docs/BUILDING.md` lists them, and `tools/make-card.py` puts the card together.
 
 ## Where things are
 | Folder | What |
@@ -28,9 +42,9 @@ Wired CarPlay and wired Android Auto on a stock MMI 3G+ (HN+), through the car's
 | `src` | the program (C, SH4 assembler) |
 | `card` | the SD card's scripts: run, install, update, remove, copy the logs |
 | `menu` | the entry in Audi's menus (Java source and patch tool) |
-| `tools` | small helper programs |
+| `tools` | small helper programs, the Bluetooth patch and the card maker |
 | `tests` | desk tests |
-| `docs` | building, licences, and notes for other MMI units |
+| `docs` | building, wireless, licences, and notes for other MMI units |
 
 ## Thanks
 Based on [johnsonliu51/audi-mmi3g-research](https://github.com/johnsonliu51/audi-mmi3g-research) (GPL-3.0). See `docs/LICENCES.md` for the other projects.

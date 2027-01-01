@@ -27,6 +27,7 @@ struct pcm_output {
     uint64_t progress,fed;
     struct player *audio;
     struct pcm_output *fallback;
+    uint64_t quiet_at;unsigned quiet_left; /* over the air: silence we may still put in, ms */
 };
 
 void pcm_close_media(struct pcm_output *o)
@@ -154,6 +155,30 @@ void pcm_idle_media(struct pcm_output *o)
         }
     o->fed=now;
 }
+/* Over the air, when our own store is empty: silence only when the player is about to run out. Returns the bytes put in: a gap to hear. */
+unsigned pcm_idle_air(struct pcm_output *o)
+{
+    static const unsigned char quiet[4096];
+    unsigned n,all;uint64_t now=player_clock();
+    if(!o)return 0;
+    if(!o->audio){pcm_idle_media(o);return 0;}
+    if(mixer_check(o,now))return 0;          /* the next write reports it */
+    /* whatever the player says about its position: never more silence than time goes by, beyond one of its blocks */
+    if(!o->quiet_at)o->quiet_left=400;
+    else if((o->quiet_left+=(unsigned)(now-o->quiet_at))>400)o->quiet_left=400;
+    o->quiet_at=now;
+    n=player_audio_quiet(o->audio);if(n>o->quiet_left*(o->rate/250))return 0;
+    o->quiet_left-=n/(o->rate/250);
+    for(all=n;n;){
+        unsigned k=n>sizeof quiet?(unsigned)sizeof quiet:n;
+        if(player_audio_write(o->audio,quiet,k)<=0)break;
+        n-=k;
+    }
+    if(all)o->fed=now;
+    return all-n;
+}
+/* not 0: the player ended or stands still; for a caller that has nothing to write just now */
+int pcm_dead_media(struct pcm_output *o){return o&&o->audio&&mixer_check(o,player_clock());}
 /* bytes given to the mixer that it has not read yet */
 unsigned pcm_level_media(struct pcm_output *o){return o->audio?player_audio_level(o->audio):0;}
 int pcm_write_media(struct pcm_output *o,const void *data,size_t n)

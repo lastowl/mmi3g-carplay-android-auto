@@ -134,6 +134,98 @@ public class SmartphoneAccess {
 
 	public boolean isOurs() { return ours; }
 
+	/* What the dash says: the source's name on top of its media page (Audi writes plain text there for every
+	 * source) and our row in its source list. Audi's own name is kept and put back. */
+	private static final String NAME = "CarPlay / Android Auto", NO_PHONE = "Phone not connected";
+	private static final int DASH = 1, SOURCE_NAME = 21163, ROWS = 20641;
+	private String audis = "", rowText = NAME;
+
+	private static boolean mine(String s) { return NAME.equals(s) || NO_PHONE.equals(s); }
+
+	/* The page itself. Audi keeps the page of its own last source, AUX for example, whose texts are fixed. While
+	 * CarPlay is the source the dash gets the page Audi has for music from a phone: our name on top, own lines
+	 * below. Audi's rules (CombiD4STEntSMM, kombiMediaA2DP): 20363 kind of content 1, 20512 and 21142 on: that page;
+	 * 21107 0: the name; 21146 on: the lines, 21038 first. Only the dash's copies (terminal 1) are changed. The
+	 * screen's copies (terminal 0) always hold Audi's own values: they go back into the dash afterwards. */
+	private static final int[] PAGE = { 21107, 21146, 21142, 20512, 20363 };
+	private static final int[] PAGE_OURS = { 0, 1, 1, 1, 1 };
+	private static final int[] LINES = { 21038, 21432, 21149, 20485, 20480, 21433, 21154, 21434, 20478, 21153 };
+	private boolean pageOurs;
+	private String[] linesAudi;
+
+	private int[] values(int term) {
+		int[] v = new int[PAGE.length];
+		for (int i = 0; i < v.length; i++)
+			v[i] = c.getChoiceModel(term, PAGE[i]).getValue();
+		return v;
+	}
+
+	private static String text(int[] v) {
+		StringBuffer b = new StringBuffer();
+		for (int i = 0; i < v.length; i++)
+			b.append(i > 0 ? "," : "").append(v[i]);
+		return b.toString();
+	}
+
+	/** Null: nothing changed. Numbers only in the note: the lines may hold a song's name. */
+	public String dashPage() {
+		if (!c.mediaTerminal.supportsCombiDisplay() || (!ours && !pageOurs))
+			return null;
+		int[] now = values(DASH), want = ours ? PAGE_OURS : values(0);
+		boolean begin = ours && !pageOurs, changed = begin || !ours;
+		for (int i = 0; i < now.length; i++)
+			changed |= now[i] != want[i];
+		if (!changed)
+			return null;
+		String r = (ours ? "ours" : "audis") + " dash=" + text(now) + " screen=" + text(values(0)) + " source=" + c.getActiveSourceType();
+		if (begin) {
+			linesAudi = new String[LINES.length];
+			for (int i = 0; i < LINES.length; i++)
+				linesAudi[i] = c.getLabelModel(DASH, LINES[i]).getText();
+		}
+		pageOurs = ours;
+		for (int i = 0; i < LINES.length; i++) {
+			String is = c.getLabelModel(DASH, LINES[i]).getText();
+			if (ours)
+				c.getLabelModel(DASH, LINES[i]).setText("");
+			else if (is == null || is.length() == 0) // Audi wrote nothing of its own since
+				c.getLabelModel(DASH, LINES[i]).setText(linesAudi[i] == null ? "" : linesAudi[i]);
+		}
+		for (int i = 0; i < PAGE.length; i++)
+			if (now[i] != want[i])
+				c.getChoiceModel(DASH, PAGE[i]).setValue(want[i]);
+		c.mediaTerminal.getCombiHandler().flushTitleLineGroup();
+		return r + " now=" + text(values(DASH));
+	}
+
+	/** Every round. Only writes when something is different. Null: nothing done. */
+	public String dash(boolean noPhone) {
+		if (!c.mediaTerminal.supportsCombiDisplay())
+			return null;
+		String done = null, want = noPhone ? NO_PHONE : ours ? NAME : null;
+		String is = c.getLabelModel(DASH, SOURCE_NAME).getText();
+		if (!mine(is))
+			audis = is == null ? "" : is;
+		if (want == null && mine(is))
+			want = audis;
+		if (want != null && !want.equals(is)) {
+			c.getLabelModel(DASH, SOURCE_NAME).setText(want);
+			c.mediaTerminal.getCombiHandler().flushTitleLineGroup();
+			done = "name=" + (mine(want) ? want : "audis");
+		}
+		String row = noPhone ? NO_PHONE : NAME;
+		if (!row.equals(rowText)) {
+			rowText = row;
+			ListModelApp m = c.getListModel(ROWS);
+			if (m.getLength() > 1) {
+				m.setCell(1, 1, new de.audi.atip.hmi.model.TextListCell(row));
+				c.flushSourceListGroup();
+				done = (done == null ? "" : done + " ") + "row=" + row;
+			}
+		}
+		return done;
+	}
+
 	/** The RADIO button while the Radio screen is still the one behind CarPlay: Audi would change the band.
 	 * The person wants the radio back, so do that. */
 	public void radioBack() {

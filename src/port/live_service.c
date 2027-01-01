@@ -150,6 +150,8 @@ static int initial_setup(void *v,struct cp_airplay *control,const struct cp_plis
  s->initial=1;printf("stage=initial_setup event_port=%u timing_port=%u\n",mmi_lwip_port(s->event),s->timing->local_port);return 0;
 bad:memset(read,0,32);memset(write,0,32);s->failed=1;return -1;
 }
+/* wireless: the phone is told the port before we know its address; 0: any, as over the cable */
+unsigned mmi_live_service_fixed_port;
 struct mmi_live_service *mmi_live_service_create(struct netif *net,const ip6_addr_t *peer,struct cp_wired *wired,
  const struct cp_airplay_config *c,const struct mmi_video_output *output,uint64_t now){
  struct mmi_live_service *s;struct cp_airplay_config config;struct mmi_lwip_ops ops;char local_text[48],peer_text[48];
@@ -159,7 +161,7 @@ struct mmi_live_service *mmi_live_service_create(struct netif *net,const ip6_add
     (unsigned)net->hwaddr[3],(unsigned)net->hwaddr[4],(unsigned)net->hwaddr[5])!=17)goto bad;
  s->started=now;
  s->net=net;s->peer=*peer;s->local=*netif_ip6_addr(net,0);s->now=s->previous=now;ip6_addr_assign_zone(&s->peer,IP6_UNICAST,net);
- memset(&ops,0,sizeof ops);ops.context=s;ops.data=control_data;ops.eof=control_eof;s->control=mmi_lwip_listen(net,peer,0,&ops);if(!s->control)goto bad;
+ memset(&ops,0,sizeof ops);ops.context=s;ops.data=control_data;ops.eof=control_eof;s->control=mmi_lwip_listen(net,peer,mmi_live_service_fixed_port,&ops);if(!s->control)goto bad;
  ip6addr_ntoa_r(&s->local,local_text,sizeof local_text);ip6addr_ntoa_r(&s->peer,peer_text,sizeof peer_text);
  config=*c;config.context=s;config.send=control_send;config.info=info;config.setup=initial_setup;config.close=closed;
  s->receiver=mmi_receiver_create(&config,wired,output,local_text,peer_text,now);if(!s->receiver)goto bad;
@@ -190,6 +192,10 @@ int mmi_live_service_step(struct mmi_live_service *s,uint64_t now){
   mmi_gf_stream_watch();
   if(!from)from=now;
   if(now-from>=5000){mmi_gf_stream_health((unsigned)(now-from));if(s->initial)fprintf(stderr,"service_gap_max_ms=%u behind_phone_max_ms=%u\n",worst,cp_h264_lag_ms());if(s->initial){mmi_video_arrivals();fprintf(stderr,"clock_replies ok=%u late=%u other=%u slowest_ms=%u\n",clock_ok,clock_late,clock_other,clock_ms);clock_ok=clock_late=clock_other=clock_ms=0;}from=now;worst=0;}
+ }
+ /* Audi uses the screen: a phone with nothing new to show sends nothing, so ask for a whole picture every second */
+ if(s->initial&&mmi_video_waiting()&&s->event&&s->event_cipher&&mmi_lwip_admitted(s->event)){
+  static uint64_t last;if(now-last>=1000){last=now;panel_keyframe(&s->panel,panel_tx_command,s);}
  }
  if(s->initial&&mmi_receiver_frames(s->receiver)){
   static int page_used;static unsigned page_rate;

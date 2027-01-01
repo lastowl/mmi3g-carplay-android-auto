@@ -34,7 +34,7 @@ public class Patch {
           return v;}},0);
       if(hits!=(n.equals("r")?2:3)) throw new Error(n+" hits "+hits);
       File f=new File(a[1],P+n+".class"); f.getParentFile().mkdirs(); FileOutputStream x=new FileOutputStream(f); x.write(w.toByteArray()); x.close(); System.out.println("patched "+n);
-    }   speech(z,a[1]); radio(z,a[1]); band(z,a[1]); icon(z,a[1]); if(System.getProperty("order")!=null) animation(z,a[1]); }
+    }   speech(z,a[1]); radio(z,a[1]); band(z,a[1]); icon(z,a[1]); online(z,a[1]); wifi(z,a[1]); if(System.getProperty("order")!=null) animation(z,a[1]); }
   /* our icon as a fifth group of four (blank, normal, dimmed, chosen) for every widget that shows list 21413 */
   /* Test only, not in the add-on. Idea: Animation.o() starts its frame timer
    * before marking the animation active, so a frame could be lost. DISPROVED as
@@ -83,6 +83,42 @@ public class Patch {
             visitMethodInsn(Opcodes.INVOKESTATIC,"smartphone/Entry","radio","(Z)V",false);}};}},0);
     if(hits!=1) throw new Error("radio hits "+hits);
     File f=new File(out,c+".class"); f.getParentFile().mkdirs(); FileOutputStream x=new FileOutputStream(f); x.write(w.toByteArray()); x.close(); System.out.println("patched TunerStatus");
+  }
+  /* the online state: "connected" while the phone gives internet; and what the modem says is remembered */
+  static void online(ZipFile z,String out) throws Exception {
+    final String S="Lorg/dsi/ifc/dataconnection/DataConnectionStateStruct;",U="de/audi/tghu/settings/app/umts/UmtsDefaultListener";
+    for(final String c : new String[]{"de/audi/atip/sysapp/DataConnectionUtils",U}) {
+      InputStream i=z.getInputStream(z.getEntry(c+".class")); ByteArrayOutputStream o=new ByteArrayOutputStream(); byte[] b=new byte[8192]; int k; while((k=i.read(b))>0)o.write(b,0,k);
+      ClassReader r=new ClassReader(o.toByteArray()); ClassWriter w=new ClassWriter(r,0); hits=0;
+      r.accept(new ClassVisitor(Opcodes.ASM5,w){
+        public MethodVisitor visitMethod(int acc,String m,String d,String s,String[] e){
+          MethodVisitor v=super.visitMethod(acc,m,d,s,e);
+          if(m.equals("isLocalNetMode")&&d.equals("()Z")) return new MethodVisitor(Opcodes.ASM5,v){
+            public void visitCode(){super.visitCode();hits++;Label go=new Label();visitFieldInsn(Opcodes.GETSTATIC,"smartphone/Online","on","Z");
+              visitJumpInsn(Opcodes.IFEQ,go);visitInsn(Opcodes.ICONST_1);visitInsn(Opcodes.IRETURN);visitLabel(go);}};
+          if(m.equals("updateStateDataConnection")&&d.equals("("+S+"I)V")) return new MethodVisitor(Opcodes.ASM5,v){
+            public void visitCode(){super.visitCode();hits++;visitVarInsn(Opcodes.ALOAD,0);visitVarInsn(Opcodes.ALOAD,1);visitVarInsn(Opcodes.ILOAD,2);
+              visitMethodInsn(Opcodes.INVOKESTATIC,"smartphone/Online","heard","(L"+U+";"+S+"I)V",false);}
+            public void visitMaxs(int st,int lo){super.visitMaxs(Math.max(st,3),lo);}};
+          return v;}},0);
+      if(hits!=1) throw new Error("online "+c+" hits "+hits);
+      File f=new File(out,c+".class"); f.getParentFile().mkdirs(); FileOutputStream x=new FileOutputStream(f); x.write(w.toByteArray()); x.close(); System.out.println("patched "+c);
+    }
+  }
+  /* the car's own Wi-Fi: what Audi's network service tells Audi's menus, we hear too */
+  static void wifi(ZipFile z,String out) throws Exception {
+    String c="de/audi/tghu/settings/app/wlan/WlanListener"; InputStream i=z.getInputStream(z.getEntry(c+".class")); ByteArrayOutputStream o=new ByteArrayOutputStream(); byte[] b=new byte[8192]; int k; while((k=i.read(b))>0)o.write(b,0,k);
+    ClassReader r=new ClassReader(o.toByteArray()); ClassWriter w=new ClassWriter(r,0); hits=0; final String A="[Lorg/dsi/ifc/wlan/Profile;";
+    r.accept(new ClassVisitor(Opcodes.ASM5,w){
+      public MethodVisitor visitMethod(int acc,String m,String d,String s,String[] e){
+        MethodVisitor v=super.visitMethod(acc,m,d,s,e); final boolean p=m.equals("updateProfiles")&&d.equals("("+A+"I)V"),q=m.equals("updateRFActive")&&d.equals("(II)V");
+        if(!p&&!q) return v;
+        return new MethodVisitor(Opcodes.ASM5,v){
+          public void visitCode(){super.visitCode();hits++;visitVarInsn(p?Opcodes.ALOAD:Opcodes.ILOAD,1);visitVarInsn(Opcodes.ILOAD,2);
+            visitMethodInsn(Opcodes.INVOKESTATIC,"smartphone/Wifi",p?"profiles":"radio",p?"("+A+"I)V":"(II)V",false);}
+          public void visitMaxs(int st,int lo){super.visitMaxs(Math.max(st,2),lo);}};}},0);
+    if(hits!=2) throw new Error("wifi hits "+hits);
+    File f=new File(out,c+".class"); f.getParentFile().mkdirs(); FileOutputStream x=new FileOutputStream(f); x.write(w.toByteArray()); x.close(); System.out.println("patched WlanListener");
   }
   /* the speech button: ours first, while CarPlay is in front */
   static void speech(ZipFile z,String out) throws Exception {

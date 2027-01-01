@@ -45,7 +45,7 @@ have Bluetooth but no Wi-Fi, and wireless CarPlay needs Wi-Fi.
 **Wireless.** Bluetooth only starts a wireless CarPlay session. Picture and sound travel over Wi-Fi.
 
 - A unit with Bluetooth and no Wi-Fi cannot do wireless CarPlay by itself.
-- 3G+ units with the Wi-Fi module have the hardware. Our wireless work is unfinished.
+- 3G+ units with the Wi-Fi module have the hardware. Wireless works in our car (`WIRELESS.md`); its Bluetooth patch fits firmware K0942_4 only.
 - 3G High has no Wi-Fi driver. High and Basic do have a Wi-Fi reset line on the board, but that does not mean a module
   is fitted. **[documented]**
 - A wireless CarPlay adapter in the AMI socket might work, because our program acts as the car side of wired CarPlay.

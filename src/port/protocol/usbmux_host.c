@@ -252,7 +252,6 @@ static int acknowledge(mmi_mux_host *h, mmi_mux_host_connection *c, uint32_t ack
     if (advance && c->live)
         report(h, "mux.live.ack", advance, c->send_next - ack);
     if (ack == c->send_next) {
-        c->live_extra = 0;
         if (c->require_ack)
             report(h, "mux.conn.reply_ack", c->source_port,
                    (uint32_t)(c->deadline_ms - h->last_now_ms));
@@ -467,6 +466,15 @@ int mmi_mux_host_tick(mmi_mux_host *h, uint64_t now)
     for (i = 0; i < MMI_MUX_HOST_CONNECTIONS; ++i) {
         mmi_mux_host_connection *c = &h->connections[i];
         if (active(c) && c->deadline_ms && now >= c->deadline_ms) {
+            if (c->live && c->state == MMI_MUX_CONN_OPEN && !c->require_ack) {
+                /* An iPhone confirms only on its next packet with content, never by itself. When
+                 * its last packet crossed ours and it has nothing more to say, that can take
+                 * minutes. The cable does not lose bytes, so this is no fault. */
+                c->deadline_ms = 0;
+                report(h, "mux.conn.ack_late", c->source_port,
+                       c->send_next - c->send_unacknowledged);
+                continue;
+            }
             if (c->state == MMI_MUX_CONN_OPEN && c->send_next != c->send_unacknowledged)
                 report(h, "mux.conn.ack_timeout", c->source_port,
                        c->send_next - c->send_unacknowledged);
@@ -640,11 +648,11 @@ int mmi_mux_host_send(mmi_mux_host *h, mmi_mux_connection_handle handle,
         return MMI_MUX_HOST_BAD_STATE;
     if (!length) return MMI_MUX_HOST_OK;
     if (c->pair_until_ms && now >= c->pair_until_ms) return MMI_MUX_HOST_TIMEOUT;
-    /* One extra write can release a delayed cumulative ACK for a small
-     * live record. Never replay bytes, extend the oldest deadline or
-     * exceed either the peer window or the per-connection byte cap. */
+    /* Further small live records may follow an unconfirmed one: they can
+     * release the phone's confirmation. Never replay bytes, extend the oldest
+     * deadline or exceed the peer window or the per-connection byte cap. */
     in_flight = c->send_next - c->send_unacknowledged;
-    if (in_flight && (!c->live || c->live_extra || in_flight > 256u))
+    if (in_flight && (!c->live || in_flight > 256u))
         return MMI_MUX_HOST_AGAIN;
     budget = c->peer_window;
     if (budget > MMI_MUX_HOST_STREAM_CAPACITY) budget = MMI_MUX_HOST_STREAM_CAPACITY;
@@ -654,8 +662,7 @@ int mmi_mux_host_send(mmi_mux_host *h, mmi_mux_connection_handle handle,
     rc = send_tcp(h, c, ACK, bytes, n);
     if (rc != MMI_MUX_HOST_OK) return rc;
     c->send_next += (uint32_t)n;
-    if (in_flight) c->live_extra = 1;
-    else c->deadline_ms = c->pair_until_ms ? c->pair_until_ms :
+    if (!in_flight) c->deadline_ms = c->pair_until_ms ? c->pair_until_ms :
                           deadline(now, h->acknowledgement_timeout_ms);
     if (c->live) report(h, "mux.live.tx", (uint32_t)n, in_flight);
     if (c->pair_until_ms) report(h, "mux.pair.segment", (uint32_t)n, (uint32_t)(length - n));

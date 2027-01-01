@@ -13,7 +13,7 @@
 struct join {uint8_t *b;size_t n,room;int open,control;};
 struct aa_session {
  struct aa_ops ops;struct aa_settings set;SSL_CTX *ctx;SSL *ssl;BIO *in,*out;
- int secure,ready,ended,front,driving_wanted,night_wanted;int32_t stream[AA_CHANNELS];int running[AA_CHANNELS];
+ int secure,ready,ended,front,driving_wanted,night_wanted,location_can,location_offered,location_wanted;int32_t stream[AA_CHANNELS];int running[AA_CHANNELS];
  struct join join[AA_CHANNELS];uint8_t *raw;size_t have,raw_room;uint8_t plain[0x4100],wire[0x4800];
  uint64_t last_heard,last_ping;int clock_set;
 };
@@ -74,6 +74,7 @@ static int shake(struct aa_session *s){
  return e==SSL_ERROR_WANT_READ?0:fail(s,"tls",e);
 }
 /* ---- what the car offers ---- */
+#include "navfile.h"
 static void sound_offer(struct pb *all,int ch,int type,int rate,int channels){
  struct pb a={{0},0,0},f={{0},0,0},c={{0},0,0};
  pb_int(&f,1,(uint64_t)rate);pb_int(&f,2,16);pb_int(&f,3,(uint64_t)channels);
@@ -93,7 +94,10 @@ static int offer(struct aa_session *s){
  sound_offer(&all,AA_MUSIC,3,48000,2);sound_offer(&all,AA_SPEECH,1,16000,1);sound_offer(&all,AA_SYSTEM,2,16000,1);
  {struct pb f={{0},0,0},a={{0},0,0},c={{0},0,0};pb_int(&f,1,16000);pb_int(&f,2,16);pb_int(&f,3,1);pb_int(&a,1,1);pb_sub(&a,2,&f);pb_int(&c,1,AA_MIC);pb_sub(&c,5,&a);pb_sub(&all,1,&c);}
  {struct pb a={{0},0,0},c={{0},0,0};for(i=0;i<sizeof keys/sizeof *keys;i++)pb_int(&a,1,(uint64_t)keys[i]);pb_int(&c,1,AA_INPUT);pb_sub(&c,4,&a);pb_sub(&all,1,&c);}
- {struct pb n={{0},0,0},d={{0},0,0},a={{0},0,0},c={{0},0,0};pb_int(&n,1,10);pb_int(&d,1,13);pb_sub(&a,1,&d);pb_sub(&a,1,&n);pb_int(&c,1,AA_SENSOR);pb_sub(&c,2,&a);pb_sub(&all,1,&c);}
+ {struct pb n={{0},0,0},d={{0},0,0},a={{0},0,0},c={{0},0,0};pb_int(&n,1,10);pb_int(&d,1,13);pb_sub(&a,1,&d);pb_sub(&a,1,&n);
+  if((s->location_offered=s->location_can)){struct pb l={{0},0,0};pb_int(&l,1,1);pb_sub(&a,1,&l);}say(s,"location_offered",s->location_offered);
+  pb_int(&c,1,AA_SENSOR);pb_sub(&c,2,&a);pb_sub(&all,1,&c);}
+ if(navfile_on()){struct pb a={{0},0,0},c={{0},0,0};navfile_start();pb_int(&a,1,1000);pb_int(&a,2,2);pb_int(&c,1,AA_NAV);pb_sub(&c,8,&a);pb_sub(&all,1,&c);puts("nav_offered=1");}
  pb_text(&all,2,"MMI 3G+");pb_text(&all,3,"MMI 3G+");pb_text(&all,4,"2014");pb_text(&all,5,"0");pb_int(&all,6,!s->set.right_hand_drive);
  pb_text(&all,7,"Independent project");pb_text(&all,8,"MMI 3G+ add-on");pb_text(&all,9,"1");pb_text(&all,10,"1.0");pb_int(&all,11,0);
  return tell(s,AA_CONTROL,6,&all);
@@ -117,11 +121,13 @@ static int channel(struct aa_session *s,int ch,unsigned id,const uint8_t *b,size
  if(is_control&&id==7)return number(s,ch,8,1,0);
  if(is_control)return 0;
  if(ch==AA_INPUT)return id==0x8002?number(s,ch,0x8003,1,0):0;
+ if(ch==AA_NAV){navfile_message(1,id,b,n);return 0;}
  if(ch==AA_SENSOR){
   int type;if(id!=0x8001)return 0;
   type=(int)pb_get(b,n,1,0);if(number(s,ch,0x8002,1,0))return -1;
   /* restricted until something in the car proves that it stands still: no typing or set-up while driving */
   if(type==13)return sensor(s,13,31);
+  if(type==1&&s->location_offered){s->location_wanted=1;say(s,"location_wanted",1);return 0;}
   if(type==10){s->night_wanted=1;return sensor(s,10,(uint64_t)!!s->set.night);}
   return 0;
  }
@@ -133,7 +139,7 @@ static int channel(struct aa_session *s,int ch,unsigned id,const uint8_t *b,size
   else if(ch==AA_MIC)return 0;
   else if(s->running[ch]&&s->ops.sound)s->ops.sound(s->ops.ctx,ch,b,n,ts);
   return acknowledge(s,ch);}
- case 0x8000:{struct pb p={{0},0,0};pb_int(&p,1,2);pb_int(&p,2,ch==AA_VIDEO?2:4);pb_int(&p,3,0);if(tell(s,ch,0x8003,&p))return -1;if(ch==AA_VIDEO){s->ready=1;say(s,"ready",0);return focus(s,0);}return 0;}
+ case 0x8000:{struct pb p={{0},0,0};pb_int(&p,1,2);pb_int(&p,2,ch==AA_VIDEO?(s->set.air?4:2):s->set.air?16:4);pb_int(&p,3,0);if(tell(s,ch,0x8003,&p))return -1;if(ch==AA_VIDEO){s->ready=1;say(s,"ready",0);return focus(s,0);}return 0;}
  case 0x8001:s->stream[ch]=(int32_t)pb_get(b,n,1,0);if(!s->running[ch]){s->running[ch]=1;if(ch!=AA_VIDEO&&ch!=AA_MIC&&s->ops.sound_state)s->ops.sound_state(s->ops.ctx,ch,1);}return 0;
  case 0x8002:if(s->running[ch]){s->running[ch]=0;if(ch!=AA_VIDEO&&ch!=AA_MIC&&s->ops.sound_state)s->ops.sound_state(s->ops.ctx,ch,0);}return 0;
  case 0x8005:if(ch==AA_MIC){int on=pb_get(b,n,1,0)!=0;struct pb p={{0},0,0};pb_int(&p,1,0);pb_int(&p,2,0);if(tell(s,ch,0x8006,&p))return -1;if(on!=s->running[ch]){s->running[ch]=on;if(s->ops.mic)s->ops.mic(s->ops.ctx,on);}}return 0;
@@ -214,7 +220,7 @@ struct aa_session *aa_open(const struct aa_ops *o,const struct aa_settings *set)
  return s;
 no:aa_close(s);return NULL;
 }
-int aa_begin(struct aa_session *s){static const uint8_t v[4]={0,1,0,1};return put(s,AA_CONTROL,0,1,v,4);}
+int aa_begin(struct aa_session *s){uint8_t v[4]={0,1,0,1};if(navfile_on())v[3]=7; /* 1.7 brings lanes, arrival time and the older turn messages in their new form */return put(s,AA_CONTROL,0,1,v,4);}
 int aa_ready(const struct aa_session *s){return s->ready&&!s->ended;}
 static int input(struct aa_session *s,int field,const struct pb *e,uint64_t now){struct pb p={{0},0,0};if(!aa_ready(s))return -1;pb_int(&p,1,now*1000000);pb_sub(&p,field,e);return tell(s,AA_INPUT,0x8001,&p);}
 int aa_key(struct aa_session *s,int key,int down,uint64_t now){struct pb k={{0},0,0},l={{0},0,0};pb_int(&k,1,(uint64_t)key);pb_int(&k,2,(uint64_t)!!down);pb_int(&k,3,0);pb_int(&k,4,0);pb_sub(&l,1,&k);return input(s,4,&l,now);}
@@ -225,5 +231,7 @@ int aa_mic_data(struct aa_session *s,const uint8_t *b,size_t n,uint64_t ts){
  uint8_t m[8+4096];int i;if(!s->running[AA_MIC]||s->ended)return 0;if(n>4096)return -1;
  for(i=0;i<8;i++)m[i]=(uint8_t)(ts>>(56-8*i));memcpy(m+8,b,n);return put(s,AA_MIC,SECRET,0,m,n+8);
 }
+void aa_offer_location(struct aa_session *s,int can){s->location_can=!!can;}
+int aa_location(struct aa_session *s,const uint8_t *b,size_t n){return s->location_wanted&&n&&!s->ended?put(s,AA_SENSOR,SECRET,0x8003,b,n):0;}
 int aa_goodbye(struct aa_session *s){return s->secure&&!s->ended?number(s,0,0x0f,1,1):0;}
 void aa_close(struct aa_session *s){int i;if(!s)return;quiet(s);SSL_free(s->ssl);SSL_CTX_free(s->ctx);for(i=0;i<AA_CHANNELS;i++)free(s->join[i].b);free(s->raw);free(s);}

@@ -18,6 +18,9 @@ public class Entry implements Runnable {
 	static final String SIRI = "/dev/shmem/smartphone-siri";       // the speech button was pressed
 	static final int LIST = 21413;      // the Jukebox row's list; ours is its second row
 	static final int DASH = 20641;      // the same list for the dash
+	static final String NO_PHONE = "/dev/shmem/smartphone-nophone"; // the card: our source was chosen, and no phone is there
+	static int dashBad;
+	private static final Directions directions = new Directions();
 	static final String GONE = "/dev/shmem/smartphone-gone";     // the card: the phone is gone, or the program
 	static SmartphoneAccess media;
 	static final String LEFT = "/dev/shmem/smartphone-left";     // our program: a source button left CarPlay
@@ -76,6 +79,11 @@ public class Entry implements Runnable {
 	 * Until then the mark that smartphone.sh made stays, and the next start is without us. */
 	public void run() {
 		try {
+			new java.io.FileOutputStream("/dev/shmem/smartphone-menus").close(); // smartphone-card.sh need not wait longer
+		} catch (Throwable t) {
+			// then it waits its usual time
+		}
+		try {
 			Thread.sleep(20000L);
 			new File(TRYING).delete();
 		} catch (Throwable t) {
@@ -87,6 +95,7 @@ public class Entry implements Runnable {
 		while (true) {
 			try {
 				Thread.sleep(700L);
+				Online.check();
 				if (gone.delete()) {
 					later = 0;
 					note("gone " + media.gone());
@@ -111,6 +120,25 @@ public class Entry implements Runnable {
 						note("check " + s);
 					if (s != null && s.startsWith("end"))
 						later = 0;
+				}
+				try {
+					String d = media.dash(new File(NO_PHONE).exists() && !new File(SHOWING).exists());
+					if (d != null)
+						note("dash " + d);
+					d = media.dashPage();
+					if (d != null)
+						note("dash_page " + d);
+				} catch (Throwable t) {
+					if (dashBad++ == 0)
+						note("dash " + t);
+				}
+				try {
+					String d = directions.round();
+					if (d != null)
+						note("directions " + d);
+				} catch (Throwable t) {
+					if (dashBad++ < 3)
+						note("directions " + t);
 				}
 				int lost = media.lost();
 				if (lost > 0) {

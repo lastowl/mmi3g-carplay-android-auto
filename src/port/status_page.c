@@ -10,6 +10,7 @@
 #define H 480
 #define STEPS 7
 static const struct {const char *stage;int step;} map[]={
+ {"air_bluetooth",0},{"air_wifi",1},{"air_called",2},
  {"usb_driver",0},{"phone_activate",0},{"usb_mode",1},{"usb_configuration",1},
  {"accessory_identity",2},{"phone_pair_record",2},{"native_crypto",2},{"native_entropy",2},
  {"usbmux_open",2},{"phone_pair_generate",2},{"phone_pair_check",2},
@@ -21,11 +22,16 @@ static const char *const names[STEPS]={"iPhone found on the USB cable","iPhone s
 static const char *const hints[STEPS]={"","","If the iPhone asks, unlock it and tap Trust. The first time can take a minute.","","","","Waiting for the first picture"};
 static const char *const names_a[]={"Android phone found on the USB cable","Phone switched to Android Auto","Phone answered","Secure link","Start Android Auto"};
 static const char *const hints_a[]={"","If the phone asks, unlock it and allow Android Auto.","Unlock the phone. The first time it asks some questions: answer them on the phone.","","Waiting for the first picture"};
-static int android;
-#define COUNT (android?5:STEPS)
-#define NAME(i) (android?names_a[i]:names[i])
-#define HINT(i) (android?hints_a[i]:hints[i])
+static const char *const names_w[]={"Connect to the iPhone by Bluetooth","iPhone joins the car's Wi-Fi","Start CarPlay"};
+static const char *const hints_w[]={"Keep Bluetooth on and the iPhone unlocked.","If the iPhone asks, unlock it and allow CarPlay.","Waiting for the first picture"};
+static const char *const names_wa[]={"Connect to the phone by Bluetooth","Phone joins the car's Wi-Fi","Phone answered","Secure link","Start Android Auto"};
+static const char *const hints_wa[]={"Keep Bluetooth on and the phone unlocked.","If the phone asks, unlock it and allow Android Auto.","Unlock the phone. The first time it asks some questions: answer them on the phone.","","Waiting for the first picture"};
+static int android,wireless;
+#define COUNT (android?5:wireless?3:STEPS)
+#define NAME(i) (wireless&&android?names_wa[i]:wireless?names_w[i]:android?names_a[i]:names[i])
+#define HINT(i) (wireless&&android?hints_wa[i]:wireless?hints_w[i]:android?hints_a[i]:hints[i])
 void mmi_status_android(void){android=1;}
+void mmi_status_wireless(void){wireless=1;}
 static const char *const legal[2]={"CarPlay is a trademark of Apple Inc. Android Auto is a trademark of Google LLC.",
  "This project is not affiliated with or endorsed by either."};
 static struct {
@@ -98,7 +104,7 @@ void mmi_status_render(unsigned char *b,int step,int failed,const char *stage,un
    y+=32;
   }
   y=170+COUNT*32+6;
-  if(failed)snprintf(line,sizeof line,"Stopped at this step (%s, code %d). Unplug the phone and try again.",stage&&*stage?stage:"?",rc);
+  if(failed)snprintf(line,sizeof line,wireless?"Stopped at this step (%s, code %d). Keep the phone near, with Bluetooth on.":"Stopped at this step (%s, code %d). Unplug the phone and try again.",stage&&*stage?stage:"?",rc);
   else if(step>=0&&step<COUNT&&HINT(step)[0])snprintf(line,sizeof line,"%s",HINT(step));
   else line[0]=0;
   if(line[0])text(b,24,y,&font_small,line,failed?235:190);
@@ -148,7 +154,8 @@ static int w_open(void *c,unsigned w,unsigned h){
  if(s.opened){
   (void)w;(void)h;return 0; /* the display takes any of our picture sizes once open */
  }
- rc=s.real.open(s.real.context,w,h);s.opened=1;
+ rc=s.real.open(s.real.context,w,h);if(rc==2){s.video=0;return rc;} /* Audi uses the screen: nothing is open yet */
+ s.opened=1;
  return rc;
 }
 static int w_picture(void *c,const struct cp_h264_picture *p){(void)c;s.video=1;if(s.page)return 0; /* decoded, so the phone's stream stays whole, but not shown */ return s.real.picture(s.real.context,p);}

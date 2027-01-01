@@ -19,6 +19,7 @@ settle() {
     ksh $W/entry/menu-entry.sh status $W/entry $W/entry; ksh /fs/tmpfs/car.sh status "$S"
     i=0; while [ -d /fs/tmpfs/gps-check ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
 }
+
 NP=
 $W/mmi-carplay-live --check-platform > $W/check.txt 2>&1; c=$?; echo "check_rc=$c train=$(cat /dev/shmem/sw_trainname.txt)"
 [ $c = 0 ] || { echo "mode=refused_wrong_unit"; { echo "This card is for the MMI 3G+ only."; echo "Nothing was changed."; } | text; tell; exit 72; }
@@ -36,7 +37,14 @@ if [ $2 = install ] && [ "$OLD" = "$MMI_VERSION" ]; then
     ksh $W/entry/menu-entry.sh check $W/entry $W/entry; b=$?; ksh /fs/tmpfs/car.sh check "$S"; a=$?; [ $a$b = 00 ] && HAVE=1; at "already_there=$HAVE"
 fi
 if [ $HAVE = 1 ]; then
-    settle; { echo "CarPlay / Android Auto version $OLD is already installed."; echo "Nothing was changed."; echo "$LOGS"; STEPS; } | text
+    # second time in with the same version: the checks for wireless CarPlay, when the card asks for them
+    WSAY=
+    if [ -f "$S/carplay/wireless/wcheck.sh" ] && grep '^WIRELESS 1' "$S/carplay/settings.txt" > /dev/null; then
+        cp "$S/carplay/wireless/wcheck.sh" $W/wcheck.sh; WOUT=$W/wcheck.out; export WOUT
+        at wcheck; ksh $W/wcheck.sh "$S" < /dev/null > $W/wcheck.log 2>&1; at "wcheck_done rc=$?"; cat $W/wcheck.log
+        [ -s $W/wcheck.out ] && { read WSAY < $W/wcheck.out; WSAY="Wireless check: $WSAY"; }
+    fi
+    settle; { echo "CarPlay / Android Auto version $OLD is already installed."; echo "Nothing was changed."; echo "$LOGS"; [ -n "$WSAY" ] && echo "$WSAY"; STEPS; } | text
 elif [ $2 = install ]; then
     FROMTO=; if [ -z "$OLD" ]; then DOING="Installing CarPlay / Android Auto version $MMI_VERSION."; DONE="CarPlay / Android Auto version $MMI_VERSION is installed."
     elif [ "$OLD" = "$MMI_VERSION" ]; then DOING="Installing CarPlay / Android Auto version $MMI_VERSION again."; DONE="CarPlay / Android Auto version $MMI_VERSION is installed again."

@@ -15,6 +15,8 @@ int cp_ld_product_type(mmi_ld_channel *,char model[33],uint32_t timeout);
 int cp_ld_pair(mmi_ld_channel *,const struct cp_plist *public_pair_record,struct cp_plist *response,uint32_t);
 /* Checks the actual phone public key before transmitting pairing identity.
  * One fresh connection, one optional Pair attempt; caller owns retry policy. */
+/* 1 once the last check has sent the Trust question itself: that is never repeated by itself */
+extern int cp_ld_pair_asked;
 int cp_phone_pair_check(struct cp_phone *,const struct cp_plist *,int enroll);
 /* Pair response budget only; does not change device consent or validation. */
 int cp_phone_pair_check_wait(struct cp_phone *,const struct cp_plist *,int enroll,uint32_t pair_wait_ms);

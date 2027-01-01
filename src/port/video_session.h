@@ -24,5 +24,7 @@ int mmi_video_eof(struct mmi_video_session *);
 void mmi_video_abort(struct mmi_video_session *);
 void mmi_video_destroy(struct mmi_video_session *);
 int mmi_video_enabled(struct mmi_video_session *);
+/* The phone is ready, but Audi uses the screen: pictures are decoded and not shown until it is free. */
+int mmi_video_waiting(void);
 uint64_t mmi_video_frames(const struct mmi_video_session *);
 #endif

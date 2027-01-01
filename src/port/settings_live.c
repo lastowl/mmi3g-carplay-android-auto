@@ -20,6 +20,9 @@ int settings_live_open(struct panel *p,int phone,unsigned rate){
  if(size)sp.in_use.picture=!strcmp(size,"800x480")?2:!strcmp(size,"720x432")?1:0;
  if(android)sp.in_use.android=strcmp(android,"640x384")!=0;
  settings_open(&sp,phone);
+ if(!phone&&v&&*v)snprintf(sp.status[0],sizeof sp.status[0],"Version %.40s",v);
+ /* how the wireless side is doing, one plain line from the start script */
+ {const char *n=getenv("MMI_AIR_NOTE");FILE *f=!phone&&sp.now.air&&n?fopen(n,"r"):NULL;if(f){if(fgets(sp.status[2],sizeof sp.status[2],f))sp.status[2][strcspn(sp.status[2],"\r\n")]=0;fclose(f);}}
  if(phone){
   snprintf(sp.status[0],sizeof sp.status[0],"%s connected",phone==2?"Android phone":"iPhone");
   snprintf(sp.status[1],sizeof sp.status[1],"%u pictures a second before this page",rate);

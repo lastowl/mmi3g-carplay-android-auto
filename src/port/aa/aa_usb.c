@@ -12,6 +12,7 @@
 #define PIECE 16384
 #define SEEN 16
 enum {LOOKING,ASKED,OPEN};
+#define DEBUG_SLOTS 2
 struct slot {struct aa_usb *u;struct usbd_urb *urb;unsigned char *buf;int pending,done,bad;unsigned n;uint32_t status;};
 struct aa_usb {
  int (*connect)(usbd_connect_parm_t *,struct usbd_connection **);int (*disconnect)(struct usbd_connection *);
@@ -26,6 +27,7 @@ struct aa_usb {
  usbd_device_ident_t ident;usbd_funcs_t funcs;
  struct {usbd_device_instance_t i;int here;} seen[SEEN];usbd_device_instance_t mine;
  struct slot rx[SLOTS];unsigned head;struct slot tx;
+ struct usbd_device *dd;struct usbd_pipe *din,*dout;struct slot drx[DEBUG_SLOTS],dtx;unsigned dhead;int debug; /* USB debugging, only when wanted */
  int stage,gone,tries,found;uint64_t since,look_at,began;const char *why;
 };
 static struct aa_usb *one; /* the callbacks have no argument of their own */
@@ -116,11 +118,12 @@ static int looks_like_phone(struct aa_usb *u,const usbd_device_instance_t *who){
  }
  u->detach(d);return yes;
 }
-static int queue(struct aa_usb *u,struct slot *s){
+static int queue_on(struct aa_usb *u,struct usbd_pipe *p,struct slot *s){
  int rc;s->done=s->bad=0;s->n=0;
  if(u->bulk(s->urb,URB_DIR_IN|URB_SHORT_XFER_OK,s->buf,PIECE))return -1;
- s->pending=1;rc=u->io(s->urb,u->in,arrived,s,USBD_TIME_INFINITY);if(rc)s->pending=0;return rc;
+ s->pending=1;rc=u->io(s->urb,p,arrived,s,USBD_TIME_INFINITY);if(rc)s->pending=0;return rc;
 }
+static int queue(struct aa_usb *u,struct slot *s){return queue_on(u,u->in,s);}
 static int open_pipes(struct aa_usb *u,const usbd_device_instance_t *who){
  struct usbd_desc_node *root=NULL,*cn,*in;usbd_descriptors_t *x,*rx=NULL,*tx=NULL;usbd_device_instance_t i=*who;int b,e,k;
  if(u->attach(u->c,&i,0,&u->d)||!u->d)return -1;
@@ -138,6 +141,57 @@ static int open_pipes(struct aa_usb *u,const usbd_device_instance_t *who){
  pthread_mutex_lock(&u->lock);u->mine=*who;u->stage=OPEN;u->gone=0;pthread_mutex_unlock(&u->lock);
  for(k=0;k<SLOTS;k++)if(queue(u,&u->rx[k]))return -1;
  return 0;
+}
+/* the debugging interface as DEVICE shows it: 0 found */
+static int debug_find(struct aa_usb *u,struct usbd_device *d,unsigned *config,unsigned *number,usbd_descriptors_t **rx,usbd_descriptors_t **tx){
+ struct usbd_desc_node *root=NULL,*cn=NULL,*in;usbd_descriptors_t *x;int b,e;
+ if(!u->device(d,&root)||!root)return -1;
+ x=u->parse(d,root,USB_DESC_CONFIGURATION,0,&cn);if(!x||!cn)return -1;
+ *config=x->configuration.bConfigurationValue;
+ for(b=0;b<8;b++){
+  in=NULL;x=u->parse(d,cn,USB_DESC_INTERFACE,b,&in);if(!x||!in)break;
+  if(x->interface.bInterfaceClass!=0xff||x->interface.bInterfaceSubClass!=0x42||x->interface.bInterfaceProtocol!=1)continue;
+  *number=x->interface.bInterfaceNumber;*rx=*tx=NULL;
+  for(e=0;e<8;e++){x=u->parse(d,in,USB_DESC_ENDPOINT,e,NULL);if(!x)break;if((x->endpoint.bmAttributes&3)!=2)continue;if(x->endpoint.bEndpointAddress&128)*rx=x;else *tx=x;}
+  if(*rx&&*tx)return 0;
+ }
+ return -1;
+}
+/* Android's USB debugging beside Android Auto on the same phone. The USB service hands out each interface by itself, so this one is
+ * attached on its own. 0 = open. Never a reason to end Android Auto */
+int aa_usb_debug_open(struct aa_usb *u){
+ usbd_descriptors_t *rx=NULL,*tx=NULL;usbd_device_instance_t i;unsigned config=0,number=0;int k,rc;
+ if(u->stage!=OPEN||u->dd)return -1;
+ if(debug_find(u,u->d,&config,&number,&rx,&tx))return -2; /* debugging is off on the phone */
+ i=u->mine;i.config=config;i.iface=number;i.alternate=0;
+ rc=u->attach(u->c,&i,0,&u->dd);if(rc||!u->dd){printf("android_debug=attach rc=%d interface=%u\n",rc,number);u->dd=NULL;return -1;}
+ if(debug_find(u,u->dd,&config,&number,&rx,&tx))return -1;
+ if((rc=u->open_pipe(u->dd,rx,&u->din))){printf("android_debug=pipe_in rc=%d\n",rc);u->din=NULL;return -1;}
+ if((rc=u->open_pipe(u->dd,tx,&u->dout))){printf("android_debug=pipe_out rc=%d\n",rc);u->dout=NULL;return -1;}
+ for(k=0;k<DEBUG_SLOTS;k++){u->drx[k].u=u;if(!(u->drx[k].urb=u->alloc_urb(NULL))||!(u->drx[k].buf=u->alloc(PIECE)))return -1;}
+ u->dtx.u=u;if(!(u->dtx.urb=u->alloc_urb(NULL))||!(u->dtx.buf=u->alloc(PIECE)))return -1;
+ for(k=0;k<DEBUG_SLOTS;k++)if(queue_on(u,u->din,&u->drx[k]))return -1;
+ u->debug=1;return 0;
+}
+int aa_usb_debug_send(void *v,const uint8_t *b,size_t n){
+ struct aa_usb *u=v;struct slot *s=&u->dtx;int done;
+ if(!u->debug||!n||n>PIECE||aa_usb_gone(u))return -1;
+ pthread_mutex_lock(&u->lock);done=s->done;pthread_mutex_unlock(&u->lock);
+ if(s->pending){if(!done)return 0;s->pending=0;if(s->bad)return -1;}
+ memcpy(s->buf,b,n);s->done=s->bad=0;
+ if(u->bulk(s->urb,URB_DIR_OUT,s->buf,(uint32_t)n))return -1;
+ s->pending=1;if(u->io(s->urb,u->dout,arrived,s,USBD_TIME_INFINITY)){s->pending=0;return -1;}
+ return 1;
+}
+/* 1 something, 0 nothing, -1 ended */
+int aa_usb_debug_read(struct aa_usb *u,void (*feed)(void *,const uint8_t *,size_t),void *ctx){
+ struct slot *s=&u->drx[u->dhead];int done;if(!u->debug||aa_usb_gone(u))return -1;
+ pthread_mutex_lock(&u->lock);done=s->pending&&s->done;pthread_mutex_unlock(&u->lock);
+ if(!done)return 0;
+ s->pending=0;if(s->bad)return -1;
+ if(s->n)feed(ctx,s->buf,s->n);
+ if(queue_on(u,u->din,s))return -1;
+ u->dhead=(u->dhead+1)%DEBUG_SLOTS;return 1;
 }
 int aa_usb_connect(struct aa_usb *u,uint64_t now){
  usbd_device_instance_t all[SEEN];int k,n=0,rc;
@@ -213,18 +267,28 @@ void aa_usb_close(struct aa_usb *u){
  int k,i,left=0,rc=0;if(!u)return;
  if(u->in)u->abort_pipe(u->in);
  if(u->out&&u->tx.pending)u->abort_pipe(u->out);
+ if(u->din)u->abort_pipe(u->din);
+ if(u->dout&&u->dtx.pending)u->abort_pipe(u->dout);
  for(i=0;i<100;i++){ /* what was queued must have come back before its memory goes */
   left=0;pthread_mutex_lock(&u->lock);
   for(k=0;k<SLOTS;k++)if(u->rx[k].pending&&!u->rx[k].done)left++;
   if(u->tx.pending&&!u->tx.done)left++;
+  for(k=0;k<DEBUG_SLOTS;k++)if(u->drx[k].pending&&!u->drx[k].done)left++;
+  if(u->dtx.pending&&!u->dtx.done)left++;
   pthread_mutex_unlock(&u->lock);if(!left)break;nap(10);
  }
  if(left){printf("android_usb_cleanup=kept_until_exit left=%d\n",left);return;}
  if(u->in)rc|=u->close_pipe(u->in);
  if(u->out)rc|=u->close_pipe(u->out);
  for(k=0;k<SLOTS;k++){if(u->rx[k].urb)u->free_urb(u->rx[k].urb);if(u->rx[k].buf)u->free(u->rx[k].buf);}
+ if(u->din)rc|=u->close_pipe(u->din);
+ if(u->dout)rc|=u->close_pipe(u->dout);
+ for(k=0;k<DEBUG_SLOTS;k++){if(u->drx[k].urb)u->free_urb(u->drx[k].urb);if(u->drx[k].buf)u->free(u->drx[k].buf);}
+ if(u->dtx.urb)u->free_urb(u->dtx.urb);
+ if(u->dtx.buf)u->free(u->dtx.buf);
  if(u->tx.urb)u->free_urb(u->tx.urb);
  if(u->tx.buf)u->free(u->tx.buf);
+ if(u->dd)rc|=u->detach(u->dd);
  if(u->d)rc|=u->detach(u->d);
  one=NULL;rc|=usb_disconnect_bounded(u->disconnect,u->c,"android");
  printf("android_usb_cleanup=%d\n",rc);

@@ -737,6 +737,23 @@ static int fingerprint(void) {
  close(fd);tail=210540;while(tail){crc=step(crc,(unsigned char)tail);tail>>=8;}crc=~crc;
  printf("stream_lmgr_rx_match=%u crc=%u\n",(crc==UINT32_C(2659042605)||crc==UINT32_C(3294353172)/* HN+R_EU_AU_K0942_4 */),(unsigned)crc);return 0;
 }
+/* Something of Audi's is on another layer (seen in the car on 31 Dec 2026, right after the start). Its line of the
+ * layer list goes to the log, and the ids of what is visible: numbers only. Once for each different owner. */
+static void busy_note(const char *displays){
+ static char last[100];char now[100]="";const char *p,*e;int i;size_t n;
+ for(i=1;i<8;i++){char name[40];snprintf(name,sizeof name,"Layer %d -> gf index:",i);
+  if(!(p=strstr(displays,name))||!(e=strchr(p,10))||(strstr(p,"state: not attached")&&strstr(p,"state: not attached")<e))continue;
+  for(n=0;n<2&&e&&strchr(e+1,10);n++)e=strchr(e+1,10);
+  n=(size_t)(e-p);if(n>=sizeof now)n=sizeof now-1;memcpy(now,p,n);now[n]=0;break;}
+ for(p=now;*p;p++)if((unsigned char)*p<32)now[p-now]=' ';
+ if(!strcmp(now,last))return;
+ strcpy(last,now);printf("display_wait_for=%s visible=",now);
+ for(p=saved_state;(p=strstr(p,"Displayable id: "));){unsigned id;const char *next=strstr(p+16,"Displayable id: "),*hid=strstr(p,"Not visible");
+  if(sscanf(p+16,"%u",&id)==1&&!(hid&&(!next||hid<next)))printf("%u,",id);
+  p+=16;}
+ puts("");
+}
+/* 0 open, 2 Audi's screen is in use: nothing was touched, ask again later. Other values: failed */
 static int stream_open(void *unused,unsigned width,unsigned height) {
  char *display;const char *line,*f,*b,*limit;uint32_t observed;int i;
  struct {uint32_t v[5],guard;} req={{TEST_ID,800,480,2,0},UINT32_C(0xa55a5aa5)};
@@ -748,7 +765,9 @@ static int stream_open(void *unused,unsigned width,unsigned height) {
  if(strstr(saved_state,"Displayable id: 5066057\n"))return display_error("already_registered",0);
  display=strstr(saved_state,"The displays are not locked");if(!display)return display_error("locked",0);
  if(foreground(display,&observed))return display_error("foreground_layout",0);
- if(layers_clear(display))return -1;
+ if(layers_clear(display)){busy_note(display);return 2;}
+ {/* MMI_BUSY_TEST (desk only): the first so many seconds count as "in use" */
+  const char *b=getenv("MMI_BUSY_TEST");static uint64_t from;if(b){if(!from)from=now_ns();if(now_ns()-from<(uint64_t)atoi(b)*1000000000u)return 2;}}
  if(observed!=ORIGINAL_DISPLAY)return display_error("foreground_busy",0);
  if(video_layer){req.v[1]=800;req.v[2]=480;req.v[3]=0x101;}
  original_id=observed;

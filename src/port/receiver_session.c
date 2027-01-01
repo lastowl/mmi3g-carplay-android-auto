@@ -52,7 +52,7 @@ static int stop_music(void *v,const struct cp_plist *request)
     stream=request->nodes[arr].child;
     if (stream<0 || request->nodes[stream].next!=-1) return 0;
     type=unique(request,stream,"type");
-    if (type<0 || request->nodes[type].kind!=CP_P_UINT || (request->nodes[type].integer!=100 && request->nodes[type].integer!=101)) return 0;
+    if (type<0 || request->nodes[type].kind!=CP_P_UINT || (request->nodes[type].integer!=100 && request->nodes[type].integer!=101 && request->nodes[type].integer!=102)) return 0;
     mmi_music_stop_type(s->music,(unsigned)request->nodes[type].integer);
     return 1;
 }
@@ -86,8 +86,8 @@ static int setup(void *v,struct cp_airplay *control,const struct cp_plist *reque
             request->nodes[id].kind==CP_P_SINT?"signed":"unsigned");
         if (!projection_id(request,id)) {puts("setup_error=stream_id");return -1;}
         printf("media_stream=%s\n",request->nodes[type].integer==100?"audio":request->nodes[type].integer==101?"second_audio":request->nodes[type].integer==110?"video":"other");
-        if (request->nodes[type].integer==100 || request->nodes[type].integer==101) {
-            int bit=request->nodes[type].integer==101?2:1;
+        if (request->nodes[type].integer==100 || request->nodes[type].integer==101 || request->nodes[type].integer==102) {
+            int bit=request->nodes[type].integer==102?4:request->nodes[type].integer==101?2:1;
             if ((have_music&bit) || unique(request,stream,"audioFormat")<0) {puts("setup_error=audio_fields");return -1;}
             have_music|=bit;
             {

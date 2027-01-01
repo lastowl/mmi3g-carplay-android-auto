@@ -192,10 +192,12 @@ int cp_ld_pair(mmi_ld_channel *channel,const struct cp_plist *pair,struct cp_pli
     if (now<start || now-start>=timeout) return MMI_LD_TIMEOUT;
     return send_pair(channel,pair,response,timeout-(uint32_t)(now-start));
 }
+int cp_ld_pair_asked;
 int cp_phone_pair_check_wait(struct cp_phone *phone,const struct cp_plist *pair,int enroll,uint32_t pair_wait_ms)
 {
     mmi_ld_stream stream;mmi_ld_channel channel;struct cp_plist *response;
     const unsigned char *expected,*actual;size_t en,an;int id,rc;
+    cp_ld_pair_asked=0;
     if(!phone||!pair||(enroll!=0&&enroll!=1)||!pair_wait_ms||pair_wait_ms>60000u)return CP_LD_MALFORMED;
     id=cp_plist_find(pair,0,"DevicePublicKey");expected=cp_plist_bytes(pair,id,&en);
     if(!expected||pair->nodes[id].kind!=CP_P_DATA||en<128||en>16384)return CP_LD_MALFORMED;
@@ -216,6 +218,7 @@ int cp_phone_pair_check_wait(struct cp_phone *phone,const struct cp_plist *pair,
         uint64_t began=channel.stream.now_ms(channel.stream.context),ended;
         puts("pair_device_key_match=1");
         printf("pair_request_wait_ms=%lu\n",(unsigned long)pair_wait_ms);
+        cp_ld_pair_asked=1;
         rc=send_pair(&channel,pair,response,pair_wait_ms);
         /* A failed request can already have released the stream context. */
         if (channel.closed) printf("pair_request_result=%d channel_closed=1\n",rc);

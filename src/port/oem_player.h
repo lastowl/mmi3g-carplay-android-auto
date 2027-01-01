@@ -13,6 +13,7 @@ int player_status(struct player *,unsigned *ms,unsigned *slots);
 struct player *player_audio_start(unsigned,int);
 int player_audio_write(struct player *,const void *,size_t);
 unsigned player_audio_level(struct player *);
+unsigned player_audio_quiet(struct player *);
 /* tells it to end; never waits. player_reap() now and then collects those that took longer */
 void player_stop(struct player *);
 void player_reap(void);
