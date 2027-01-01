@@ -964,6 +964,20 @@ void mmi_gf_stream_volume(int level){
  if(dt.running){pthread_mutex_lock(&dt.lock);pthread_cond_signal(&dt.wake);pthread_mutex_unlock(&dt.lock);}
 }
 void mmi_gf_stream_pressed(void){unsigned m=(unsigned)(now_ns()/1000000);seen.presses++;if(!GET(pressed_at))SET(pressed_at,m?m:1);}
+/* Processor time, as the kernel counts it: the other times in the log go on while a thread waits, or while another one has the
+ * processor; these do not. main: the thread that reads the phone and decodes. draw: the drawing thread. others: sound, USB and so on,
+ * in this program. idle: nobody in the whole MMI had anything to do. What is left went to the MMI's own programs. -1: not known */
+static int ran(int which,pid_t pid,int tid,unsigned *all){          /* ms since the last call; all: in total */
+ static uint64_t was[4];static int had[4];uint64_t v=0;int id=ClockId(pid,tid),d;
+ if(id==-1||ClockTime(id,NULL,&v)==-1){had[which]=0;return -1;}
+ d=had[which]==id&&v>=was[which]?(int)((v-was[which])/1000000):-1;was[which]=v;had[which]=id;if(all)*all=(unsigned)(v/1000000);return d;
+}
+static void processor(void){
+ static uint64_t then;uint64_t n=now_ns();unsigned ms=then?(unsigned)((n-then)/1000000):0,all=0;
+ int m=ran(0,0,pthread_self(),NULL),d=dt.running?ran(1,0,dt.id,NULL):-1,p=ran(2,0,0,&all),i=ran(3,1,1,NULL);
+ then=n;if(!ms||p<0)return;
+ printf("processor ms=%u main=%d draw=%d others=%d idle=%d mmi=%d program_total=%u\n",ms,m,d,m<0?-1:p-m-(d>0?d:0),i,i<0?-1:(int)ms-p-i,all);
+}
 /* times are read without a lock: each is one processor word or only roughly right, enough for a log */
 void mmi_gf_stream_health(unsigned ms){
  static unsigned in,replaced,same,hidden,shown,blits_was;static uint64_t convert,upload_was,blit;
@@ -973,6 +987,7 @@ void mmi_gf_stream_health(unsigned ms){
  if(g.convert_ns<convert||g.upload_ns<upload_was||blit_ns<blit||blits<blits_was)c=u=b=0;
  printf("screen_rate=%u.%u ms=%u in=%u shown=%u same=%u replaced=%u hidden=%u queue_max_ms=%u gap_max_ms=%u press_to_next_swap_max_ms=%u presses=%u unanswered_1s=%u convert_ms=%u upload_ms=%u blit_ms=%u\n",
   (n-shown)*1000/ms,(n-shown)*10000/ms%10,ms,seen.in-in,n-shown,k-same,seen.replaced-replaced,seen.hidden-hidden,GET(seen.queue_ms),GET(seen.gap_ms),GET(seen.press_ms),seen.presses,seen.unanswered,c,u,b);
+ processor();
  in=seen.in;replaced=seen.replaced;hidden=seen.hidden;same=k;shown=n;convert=g.convert_ns;upload_was=g.upload_ns;blit=blit_ns;blits_was=blits;
  SET(seen.queue_ms,0);SET(seen.gap_ms,0);SET(seen.press_ms,0);seen.presses=seen.unanswered=0;
 }
