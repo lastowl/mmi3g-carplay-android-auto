@@ -579,9 +579,9 @@ static void vol_close(void){
  if(vol_src&&g.surface_free)g.surface_free(vol_src);
  vol_ctx=vol_src=NULL;vol_has=vol_on=0;
 }
-/* 0 drawn, 2 nothing changed so nothing to show, -1 not possible */
-static int paint_master(void *ctx,const struct cp_h264_picture *p,int slot){
- int in_parts;unsigned at=0,w=p->width,h=p->height,parts=0;struct mmi_dirty_run run;uint64_t t;int rc,want;
+/* first half: the master copy gets what changed; no screen buffer is touched. 1 something changed, 0 nothing, -1 not possible */
+static int master_take(const struct cp_h264_picture *p){
+ unsigned at=0,w=p->width,h=p->height,parts=0;struct mmi_dirty_run run;uint64_t t;int rc;
  if(!g.src||g.sw!=w||g.sh!=h){
   direct_end();if(g.sc&&g.context_free)g.context_free(g.sc);
   if(g.src&&g.surface_free)g.surface_free(g.src);
@@ -611,6 +611,13 @@ again:
   if(upload_at(g.sc,w,run.x,run.y,run.width,run.rows))return -1;
   copy_mark(w,h,run.x,run.y,run.width,run.rows);mmi_dirty_keep(kept,p->i420,w,h,&run);sent_px+=(unsigned long long)run.width*run.rows;parts=1;block_ok=0;
  }
+ return (int)parts;
+}
+static int taken=-1; /* what master_take said for this picture, when it was called ahead of time; -1: not called */
+/* 0 drawn, 2 nothing changed so nothing to show, -1 not possible */
+static int paint_master(void *ctx,const struct cp_h264_picture *p,int slot){
+ int in_parts,rc,want,parts=taken;unsigned w=p->width,h=p->height;uint64_t t;
+ taken=-1;if(parts<0&&(parts=master_take(p))<0)return -1;
  want=vol_off?0:vol_now();
  if(!parts&&g.shown&&!master_all&&want==vol_on)return 2;
  if(want&&vol_ready(want)){puts("volume_bar=not_possible");vol_off=1;want=0;}
@@ -693,14 +700,63 @@ static int ready_flag;static unsigned pressed_at; /* milliseconds; 0: none waiti
 #define SET(x,y) __atomic_store_n(&(x),(y),__ATOMIC_RELEASE)
 unsigned mmi_gf_stream_phone_shown(void){return GET(seen.shown);}
 static uint64_t step_ns[3]; /* waiting for a free screen buffer, all of the painting, the swap */
+/* MMI_SWAP=ahead: changing to the new picture waits for the display, 12 to 13 ms in the car. A small thread does that waiting, and
+ * meanwhile the next picture is worked out and sent to the master copy, which the display does not use. Nothing else overlaps: the
+ * next screen buffer is asked for, and everybody else touches the display, only after swap_wait. MMI_SWAP=now (default): as before. */
+static struct {pthread_t id;int running,quit,busy,bad,phone,way;unsigned ahead,waited;uint64_t start,ns;pthread_mutex_t lock;pthread_cond_t go,done;}
+ sw={.way=-1,.lock=PTHREAD_MUTEX_INITIALIZER,.go=PTHREAD_COND_INITIALIZER,.done=PTHREAD_COND_INITIALIZER};
+/* one more picture is on the screen since n */
+static void swap_count(int phone,uint64_t n){
+ if(phone){unsigned gap=seen.shown_at?(unsigned)((n-seen.shown_at)/1000000):0;if(gap>seen.gap_ms)SET(seen.gap_ms,gap);seen.shown_at=n;
+  {unsigned q=GET(pressed_at),w;if(q&&(int)((unsigned)(n/1000000)-q)>=0){SET(pressed_at,0);w=(unsigned)(n/1000000)-q;if(w<60000&&w>seen.press_ms)SET(seen.press_ms,w);}}
+  SET(seen.shown,seen.shown+1);}
+}
+static void *swap_loop(void *v){
+ (void)v;pthread_mutex_lock(&sw.lock);
+ for(;;){
+  uint32_t id=TEST_ID;int bad;uint64_t n;
+  while(!sw.busy&&!sw.quit)pthread_cond_wait(&sw.go,&sw.lock);
+  if(!sw.busy)break;
+  pthread_mutex_unlock(&sw.lock);bad=control(UINT32_C(0x80040504),&id,4);pthread_mutex_lock(&sw.lock);
+  n=now_ns();sw.ns+=n-sw.start;sw.bad|=bad!=0;sw.busy=0;
+  if(!bad)swap_count(sw.phone,n);
+  pthread_cond_broadcast(&sw.done);
+ }
+ pthread_mutex_unlock(&sw.lock);return NULL;
+}
+/* until the last change of pictures is over. -1: one of them failed */
+static int swap_wait(void){
+ int bad;if(!sw.running)return 0;
+ pthread_mutex_lock(&sw.lock);if(sw.busy)sw.waited++;while(sw.busy)pthread_cond_wait(&sw.done,&sw.lock);bad=sw.bad;pthread_mutex_unlock(&sw.lock);
+ return bad?-1:0;
+}
+static void swap_start(void){
+ if(sw.way<0){const char *e=getenv("MMI_SWAP");sw.way=e&&!strcmp(e,"ahead");if(sw.way)puts("display_swap=ahead");}
+ if(!sw.way||sw.running)return;
+ sw.quit=sw.busy=sw.bad=0;if(pthread_create(&sw.id,NULL,swap_loop,NULL)){sw.way=0;puts("display_swap=not_started");return;}
+ sw.running=1;
+}
+static void swap_stop(void){
+ if(!sw.running)return;
+ pthread_mutex_lock(&sw.lock);sw.quit=1;pthread_cond_signal(&sw.go);pthread_mutex_unlock(&sw.lock);
+ pthread_join(sw.id,NULL);sw.running=0;printf("display_swap=ended ahead=%u waited=%u swaps_ms=%u bad=%d\n",sw.ahead,sw.waited,(unsigned)(sw.ns/1000000),sw.bad);sw.ahead=sw.waited=0;sw.ns=0;
+}
 static int draw_frame(void *unused,const struct cp_h264_picture *p) {
  struct {uint32_t v[4],guard;} vfb={{TEST_ID,UINT32_C(0xffffffff),0,0},UINT32_C(0xa55a5aa5)};
  union {uint32_t align;unsigned char b[128];} info;
  uint64_t start=now_ns();unsigned i;int slot;uint32_t id=TEST_ID;
  (void)unused;
  if(p->visible_width!=p->width||p->visible_height!=p->height||p->left||p->top||!good_size(p->width,p->height))return display_error("picture_shape",0);
+ taken=-1;
+ if(sw.running&&g.shown&&g.fast&&!draw_all&&(!p->stride||planes_ok(p))){
+  int n;uint64_t s=now_ns();set_range(p->full_range);n=master_take(p);step_ns[1]+=now_ns()-s;
+  if(n>=0){taken=n;sw.ahead++;
+   if(!n&&!master_all&&(vol_off?0:vol_now())==vol_on){taken=-1;++same_pictures;if(p->phone)SET(seen.same,seen.same+1);g.draw_ns+=now_ns()-start;return 0;}}
+ }
+ {uint64_t s=now_ns();STEP(9);if(swap_wait())return display_error("swap",0);step_ns[2]+=now_ns()-s;}
+ {uint64_t s=now_ns();
  STEP(1);if(control(UINT32_C(0xc0100503),vfb.v,16)||vfb.guard!=UINT32_C(0xa55a5aa5))return display_error("draw_buffer",0);
- step_ns[0]+=now_ns()-start;
+ step_ns[0]+=now_ns()-s;}
  slot=(int)vfb.v[1]==g.sid[0]?0:(int)vfb.v[1]==g.sid[1]?1:-1;if(slot<0)return display_error("surface_slot",0);
  if(!g.surface[slot]) {
   if(g.surface_attach(&g.surface[slot],g.dev,vfb.v[1])||!g.surface[slot])return display_error("surface_attach",0);
@@ -710,14 +766,19 @@ static int draw_frame(void *unused,const struct cp_h264_picture *p) {
   if(g.context_create(&g.ctx[slot])||!g.ctx[slot]||g.context_surface(g.ctx[slot],g.surface[slot]))return display_error("context",0);
  }
  {uint64_t s=now_ns();i=(unsigned)paint(g.ctx[slot],p,slot);step_ns[1]+=now_ns()-s;}if(i==2){++same_pictures;if(p->phone)SET(seen.same,seen.same+1);g.draw_ns+=now_ns()-start;return 0;}if(i)return -1;
- STEP(9);{uint64_t s=now_ns();int bad=control(UINT32_C(0x80040504),&id,4);step_ns[2]+=now_ns()-s;if(bad)return display_error("swap",0);}
+ STEP(9);
+ if(sw.running&&g.shown){
+  if(p->phone&&!GET(seen.shown))printf("phone_picture_shown=1 input=%ux%u\n",p->width,p->height);
+  pthread_mutex_lock(&sw.lock);sw.phone=p->phone;sw.start=now_ns();sw.busy=1;pthread_cond_signal(&sw.go);pthread_mutex_unlock(&sw.lock);
+  g.draw_ns+=now_ns()-start;++g.frames;goto said;
+ }
+ {uint64_t s=now_ns();int bad=control(UINT32_C(0x80040504),&id,4);step_ns[2]+=now_ns()-s;if(bad)return display_error("swap",0);}
  if(!g.shown){if(still_original()||!guard_alive())return -1;g.shown=1;if(show_one(TEST_ID))return display_error("show",0);printf("display_frame_visible=1 source=%s\n",p->phone?"phone":"page");}
  g.draw_ns+=now_ns()-start;
  ++g.frames;SET(ready_flag,1);
- if(p->phone){uint64_t n=now_ns();unsigned gap=seen.shown_at?(unsigned)((n-seen.shown_at)/1000000):0;if(gap>seen.gap_ms)SET(seen.gap_ms,gap);seen.shown_at=n;
-  if(!seen.shown)printf("phone_picture_shown=1 input=%ux%u\n",p->width,p->height);
-  {unsigned q=GET(pressed_at),w;if(q){SET(pressed_at,0);w=(unsigned)(n/1000000)-q;if(w<60000&&w>seen.press_ms)SET(seen.press_ms,w);}}
-  SET(seen.shown,seen.shown+1);}
+ if(p->phone&&!seen.shown)printf("phone_picture_shown=1 input=%ux%u\n",p->width,p->height);
+ swap_count(p->phone,now_ns());
+said:
  if(g.frames%30==0)printf("draw_steps frames=%u buffer_ms=%u paint_ms=%u blit_ms=%u swap_ms=%u\n",g.frames,(unsigned)(step_ns[0]/1000000),(unsigned)(step_ns[1]/1000000),(unsigned)(blit_ns/1000000),(unsigned)(step_ns[2]/1000000));
  if(g.frames%30==0)printf("render_frames=%u elapsed_ms=%u render_ms=%u convert_ms=%u upload_ms=%u gf_scale=%d drawn_pct=%u\n",g.frames,(unsigned)((now_ns()-g.started)/1000000),(unsigned)(g.draw_ns/1000000),(unsigned)(g.convert_ns/1000000),(unsigned)(g.upload_ns/1000000),g.fast,(unsigned)(sent_px*100/((unsigned long long)g.frames*384000)));
  if(g.frames%15==0)printf("video_frames_presented=%u\n",g.frames);
@@ -1016,12 +1077,12 @@ static void draw_start(void){
  if(!dt.next)dt.next=malloc(800*480*3/2);
  if(!dt.now)dt.now=malloc(800*480*3/2);
  if(!dt.next||!dt.now||pthread_create(&dt.id,NULL,draw_loop,NULL)){off=1;puts("draw_thread=not_started");return;}
- dt.running=1;
+ dt.running=1;swap_start();
 }
 static void draw_stop(void){
  if(!dt.running)return;
  pthread_mutex_lock(&dt.lock);dt.quit=1;pthread_cond_signal(&dt.wake);pthread_mutex_unlock(&dt.lock);
- pthread_join(dt.id,NULL);dt.running=0;
+ pthread_join(dt.id,NULL);dt.running=0;swap_stop();
  av_buffer_unref(&dt.next_pin);av_buffer_unref(&dt.now_pin);
  printf("draw_handoff pin_enabled=%d pinned=%u copied=%u total_us=%llu\n",
         dt.pin_enabled,dt.pinned,dt.copied,(unsigned long long)(dt.handoff_ns/1000));
@@ -1032,7 +1093,7 @@ int mmi_gf_stream_hide(void){
  if(!registered||video_layer||!g.shown)return -1;
  /* a picture still waiting must not be drawn when we come back */
  pthread_mutex_lock(&dt.lock);dt.fresh=0;pthread_mutex_unlock(&dt.lock);
- pthread_mutex_lock(&dt.held_screen);behind=1;seen.shown_at=0;pthread_mutex_unlock(&dt.held_screen);
+ pthread_mutex_lock(&dt.held_screen);swap_wait();behind=1;seen.shown_at=0;pthread_mutex_unlock(&dt.held_screen);
  if(snapshot(state,sizeof state)||foreground(state,&current))return -1;
  if(current==TEST_ID)return show_one(original_id)?-1:0;
  return 0;
