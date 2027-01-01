@@ -3,8 +3,7 @@
 
 OUT must not exist yet; copy its contents to an empty FAT32 card. It holds nothing of Audi's: what is made from the MMI's own
 files is made by the card itself, in the car (card/carplay/prepare.sh). Your certificates go into its folders mfi and android,
-or are copied there from the folder CERTS (identity.pk8, certificate.p7b, cert.pem, key.pem). With them in it, do not share the card.
-copie_scr.sh, which makes the MMI start the card, is taken from build/ or CERTS."""
+or are copied there from the folder CERTS (identity.pk8, certificate.p7b, cert.pem, key.pem). With them in it, do not share the card."""
 import os, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); parts = __import__("make-parts")
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,9 +25,6 @@ def main(out, certs=None):
     parts.main(c); os.rename(c + "/28981.png", c + "/entry/28981.png")
     for d in ("logs", "trust", "mfi", "android"): os.mkdir(f"{out}/{d}")
     for d, t in NOTE.items(): open(f"{out}/{d}/PUT-FILES-HERE.txt", "w", newline="").write(t)
-    for p in [b("copie_scr.sh")] + ([os.path.join(certs, "copie_scr.sh")] if certs else []):
-        if os.path.isfile(p): shutil.copyfile(p, out + "/copie_scr.sh"); break
-    else: print("without copie_scr.sh: the MMI does not start this card yet (docs/BUILDING.md)")
     for f, d in OWN.items() if certs else ():
         if os.path.isfile(os.path.join(certs, f)): shutil.copyfile(os.path.join(certs, f), f"{out}/{d}/{f}")
         else: print("without", f, "(no CarPlay)" if d == "mfi" else "(no Android Auto)")
