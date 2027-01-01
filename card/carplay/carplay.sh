@@ -30,7 +30,7 @@ GONE=0
 st() { echo "$* t=$SECONDS"; echo "$* t=$SECONDS" >> "$DIR/status.txt"; }
 st "phase=begin train=$(cat /dev/shmem/sw_trainname.txt)"
 # settings, each with a safe default; only these names are read from the file
-GPS=0 NAV=0 INTERNET=0 ANDROID_INTERNET=0 FPS=15 LOW_DELAY=0 SLOW_USB=1 MENU=0 REMEMBER=1 MIC_TEST=0 DRAW=changed CHIP=0 SIZE=640x384 ANDROID_SIZE=800x480 MASTER=1 THREAD=1 LINK=0 QUIET=0 GATE=0 PINFRAMES=0 FASTNET=1 SENDTEST=0 DMATEST=0 SEND=gf DECODER=fast DEPTH=32 NIGHT=phone ENTRY=keep WIRELESS=0 MAX_SESSIONS=20
+GPS=0 NAV=0 INTERNET=0 ANDROID_INTERNET=0 FPS=15 COPY=full LOW_DELAY=0 SLOW_USB=1 MENU=0 REMEMBER=1 MIC_TEST=0 DRAW=changed CHIP=0 SIZE=640x384 ANDROID_SIZE=800x480 MASTER=1 THREAD=1 LINK=0 QUIET=0 GATE=0 PINFRAMES=0 FASTNET=1 SENDTEST=0 DMATEST=0 SEND=gf DECODER=fast DEPTH=32 NIGHT=phone ENTRY=keep WIRELESS=0 MAX_SESSIONS=20
 # what was chosen on the settings page; only these, whatever else is in the file
 USERSET=$SD/user-settings.txt
 user_settings() {
@@ -52,6 +52,7 @@ read_settings() {
 while read K V; do
     case "$K=$V" in
         FPS=15|FPS=20|FPS=24|FPS=30) FPS=$V ;;
+        COPY=full|COPY=parts) COPY=$V ;;
         LOW_DELAY=[01]) LOW_DELAY=$V ;;
         SLOW_USB=[01]) SLOW_USB=$V ;;
         CHIP=[01]) CHIP=$V ;;
@@ -92,7 +93,7 @@ read_settings "$SRC/settings.txt"
 # MODE run: nothing is installed, the row in the source list neither
 [ $INSTALLED = 0 ] && [ "$CARMODE" = run ] && ENTRY=keep
 read VERSION < "$SRC/version.txt"; st "version=$VERSION installed=$INSTALLED mode=${CARMODE:-none}"
-say_settings() { st "settings air=$AIR gps=$GPS nav=$NAV internet=$INTERNET android_internet=$ANDROID_INTERNET fps=$FPS low_delay=$LOW_DELAY slow_usb=$SLOW_USB menu=$MENU remember=$REMEMBER mic_test=$MIC_TEST draw=$DRAW size=$SIZE android_size=$ANDROID_SIZE master=$MASTER thread=$THREAD link=$LINK quiet=$QUIET gate=$GATE pinframes=$PINFRAMES fastnet=$FASTNET sendtest=$SENDTEST dmatest=$DMATEST send=$SEND decoder=$DECODER depth=$DEPTH night=$NIGHT entry=$ENTRY wireless=$WIRELESS"; }
+say_settings() { st "settings air=$AIR gps=$GPS nav=$NAV internet=$INTERNET android_internet=$ANDROID_INTERNET fps=$FPS copy=$COPY low_delay=$LOW_DELAY slow_usb=$SLOW_USB menu=$MENU remember=$REMEMBER mic_test=$MIC_TEST draw=$DRAW size=$SIZE android_size=$ANDROID_SIZE master=$MASTER thread=$THREAD link=$LINK quiet=$QUIET gate=$GATE pinframes=$PINFRAMES fastnet=$FASTNET sendtest=$SENDTEST dmatest=$DMATEST send=$SEND decoder=$DECODER depth=$DEPTH night=$NIGHT entry=$ENTRY wireless=$WIRELESS"; }
 say_settings
 # Restarting Audi's menus froze the car (28 Dec), so the car never does it,
 # whatever settings.txt says. Only the desk emulator has this file.
@@ -448,7 +449,7 @@ fi
 MMI_REQUEST=$REQ; export MMI_REQUEST      # during a session our program answers the menu row
 MMI_USB_HELD=1 MMI_R8_PAIR=1 MMI_PAIR_SAVE=1 MMI_PAIR_PROBE=0
 FRESH=1; BESTWAY=burst; BESTDEPTH=32
-give_settings() { MMI_GPS=$GPS MMI_NAV=$NAV MMI_INTERNET=$INTERNET MMI_ANDROID_DEBUG=0 MMI_FPS=$FPS MMI_LOW_DELAY=$LOW_DELAY MMI_SLOW_USB=$SLOW_USB MMI_DRAW=$DRAW MMI_SIZE=$SIZE MMI_ANDROID_SIZE=$ANDROID_SIZE MMI_MASTER=$MASTER MMI_DRAW_THREAD=$THREAD MMI_QUIET=0; [ "$QUIET" = 1 ] && MMI_QUIET=1
+give_settings() { MMI_COPY=$COPY MMI_GPS=$GPS MMI_NAV=$NAV MMI_INTERNET=$INTERNET MMI_ANDROID_DEBUG=0 MMI_FPS=$FPS MMI_LOW_DELAY=$LOW_DELAY MMI_SLOW_USB=$SLOW_USB MMI_DRAW=$DRAW MMI_SIZE=$SIZE MMI_ANDROID_SIZE=$ANDROID_SIZE MMI_MASTER=$MASTER MMI_DRAW_THREAD=$THREAD MMI_QUIET=0; [ "$QUIET" = 1 ] && MMI_QUIET=1
     # Android gives its internet through USB debugging, with a choice of its own; the key for it stays in the car
     [ "$PHONE" = android ] && MMI_INTERNET=$ANDROID_INTERNET MMI_ANDROID_DEBUG=$ANDROID_INTERNET
     case "$PHONE" in air*) MMI_INTERNET=0 ;; esac     # the iPhone is on the car's Wi-Fi: its internet does not come this way
@@ -459,7 +460,7 @@ MMI_USER_SETTINGS=$USERSET; read MMI_VERSION < "$SRC/version.txt"; export MMI_US
 # Audi's menus read this file: "online" as long as the program keeps writing it. Never left over from before.
 MMI_ONLINE_FILE=/dev/shmem/smartphone-online; rm -f "$MMI_ONLINE_FILE"; MMI_ADB_KEY=$SD/android/adbkey
 export MMI_ONLINE_FILE MMI_ADB_KEY MMI_ANDROID_DEBUG
-export MMI_GPS MMI_NAV MMI_INTERNET MMI_USB_HELD MMI_R8_PAIR MMI_PAIR_SAVE MMI_PAIR_PROBE MMI_FPS MMI_LOW_DELAY MMI_SLOW_USB MMI_DRAW MMI_SIZE MMI_ANDROID_SIZE MMI_MASTER MMI_DRAW_THREAD MMI_QUIET MMI_FRAME_REF MMI_SEND MMI_DECODER MMI_NIGHT MMI_DEPTH MMI_NOTICE_MS MMI_LINK_MS MMI_FAST_ADDR MMI_SILENT_MS
+export MMI_COPY MMI_GPS MMI_NAV MMI_INTERNET MMI_USB_HELD MMI_R8_PAIR MMI_PAIR_SAVE MMI_PAIR_PROBE MMI_FPS MMI_LOW_DELAY MMI_SLOW_USB MMI_DRAW MMI_SIZE MMI_ANDROID_SIZE MMI_MASTER MMI_DRAW_THREAD MMI_QUIET MMI_FRAME_REF MMI_SEND MMI_DECODER MMI_NIGHT MMI_DEPTH MMI_NOTICE_MS MMI_LINK_MS MMI_FAST_ADDR MMI_SILENT_MS
 
 # is an iPhone plugged in? $1 = seconds to look
 PHONE=iphone
