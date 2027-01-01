@@ -128,4 +128,4 @@ int main(int c,char **v){
  now=clock_ms();
  printf("summary link=%d identification=%d certificate=%d wifi_details=%d offered=%d starts=%d finished=%d code=%d closed=%d wifi_asked=%d\n",normal,accepted,verified,wifi_sent,available,starts,done!=0,bad,closed,wanted);
  iap2_link_destroy(link);cp_auth_destroy(auth);cp_identity_close(id);close(fd);memset(&cf,0,sizeof cf);
- return done&&!bad?0:bad?bad:closed?7:!normal?2:6;}
+ fflush(stdout);_exit(done&&!bad?0:bad?bad:closed?7:!normal?2:6);} /* not return: OpenSSL is unloaded, its clean-up at exit would crash */

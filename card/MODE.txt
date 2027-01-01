@@ -2,8 +2,8 @@ run
 
 What this SD card does. Only the first word of this file counts:
 
-  run       CarPlay runs from the card. Nothing is installed. Try this first.
-  install   Installs CarPlay in the car, or updates it. After that no card is needed.
+  run       CarPlay / Android Auto runs from the card. Nothing is installed. Try this first.
+  install   Installs it in the car, or updates it. After that no card is needed.
   remove    Takes everything out of the car again.
 
 Every time, the first step is to copy the logs that are in the car to the folder car-logs on this card.
@@ -12,6 +12,8 @@ The first time, put the card in when the menus are up (about a minute after the 
 
 For every MMI 3G+ (its version starts with HN+). Made and tested in the car on HN+R_EU_AU_K0942_4 only.
 On other versions, start with run. These parts may be missing there:
-  - the CarPlay row in the source list: choose AUX as the source to hear CarPlay
+  - the CarPlay / Android Auto entry in the source list: choose AUX as the source for the sound
+  - wireless
   - the knob lock: the knob may also move Audi's menu behind CarPlay
-It needs the USB cable of the car's AMI socket, and your own Apple accessory certificate in the folder mfi.
+You need the USB cable of the car's AMI socket and your own certificates: for CarPlay in the folder mfi, for Android Auto in the folder android.
+One of the two is enough. Everything else is on this card, or made from the MMI's own files.
