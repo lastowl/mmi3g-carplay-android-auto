@@ -30,8 +30,17 @@ While wireless is on, the MMI runs a changed copy of its own Bluetooth program f
 - Not tested: calls and Bluetooth music while wireless is on, long drives, and any car or firmware other than the one above.
 - Google Maps and Google Earth in the MMI stay blocked; the phone's internet does not bring them back.
 
+## Testing and feedback
+Reports from other cars are very welcome, also when it does not work. Please use the [test report form](https://github.com/lastowl/mmi3g-carplay-android-auto/issues/new/choose).
+
+1. Start with `run` in `MODE.txt`: nothing is installed then.
+2. Put the card in your computer afterwards. Logs are in `logs`, and logs from an installed version in `car-logs`.
+3. Run `python3 tools/clean-logs.py CARD mmi-logs.zip` and attach the zip. It takes only our text logs, and hides names, addresses, phone ids and network names. Please look through it yourself before you post.
+
+**Never post** the folders `mfi`, `android`, `trust` or `link`, a whole card, or files from your MMI.
+
 ## What is not included
-- **No Apple accessory certificate (MFi).** The iPhone asks for one, so CarPlay does not start without it. You have to add your own as `identity.pk8` and `certificate.p7b`. We do not ship or link to anyone else's: it is another company's private key. Android Auto does not need it.
+- **No Apple accessory certificate (MFi).** The iPhone asks for one, so CarPlay does not start without it. You have to add your own as `identity.pk8` and `certificate.p7b`. We do not ship or link to anyone else's: it is another company's private key. Without it you can still test Android Auto: `tools/make-card.py` then writes placeholder files, because the card's scripts want both files to exist.
 - **No Android Auto head unit certificate.** Android Auto needs its own, `cert.pem` and `key.pem`.
 - **No files from Audi, and none of QNX's own programs or libraries.** The menu entry and the Bluetooth part are made by patching the files of your own unit.
 - **No ready-made SD card.** The release has our compiled programs, but a card also needs the files above. `docs/BUILDING.md` lists them, and `tools/make-card.py` puts the card together.

@@ -1,0 +1,61 @@
+name: Test report
+description: Tell us how it went in your car, also if it did not work
+title: "Test: (car, year, firmware)"
+labels: ["test report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing. Please test only while parked.
+        **Issues are public.** Do not attach certificates, keys, a whole card, or files from your MMI.
+  - type: input
+    id: car
+    attributes: {label: Car, placeholder: "Audi A6 C7, 2014, UK"}
+    validations: {required: true}
+  - type: input
+    id: firmware
+    attributes: {label: MMI firmware, description: "On the MMI's version page. It starts with HN+.", placeholder: "HN+R_EU_AU_K0942_4"}
+    validations: {required: true}
+  - type: input
+    id: version
+    attributes: {label: Version of this project, placeholder: "0.9"}
+    validations: {required: true}
+  - type: dropdown
+    id: mode
+    attributes: {label: Run or installed, options: [run from the card, installed]}
+    validations: {required: true}
+  - type: input
+    id: phone
+    attributes: {label: Phone and its system version, placeholder: "iPhone 15, iOS 27 / Pixel 9, Android 16"}
+    validations: {required: true}
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked
+      options:
+        - label: CarPlay by cable
+        - label: CarPlay wireless
+        - label: Android Auto by cable
+        - label: Android Auto wireless
+        - label: Picture
+        - label: Music
+        - label: Siri or Assistant
+        - label: Phone call
+        - label: Knob and BACK
+        - label: Audi's own menus were normal afterwards
+  - type: textarea
+    id: what
+    attributes: {label: What happened, description: "What did you do, what did you see, and about what time was it? Did it happen again on a second try?"}
+    validations: {required: true}
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "Run `python3 tools/clean-logs.py CARD mmi-logs.zip`, look through the zip, and drag it in here."
+  - type: checkboxes
+    id: sure
+    attributes:
+      label: Before you send
+      options:
+        - label: I looked through my logs and pictures. They show no certificates, keys, names, addresses or places.
+          required: true

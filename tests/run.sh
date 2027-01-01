@@ -9,4 +9,5 @@ build android_start tests/android_air_start_test.c src/port/aa/aa_net.c src/port
 build bluetooth_keep tests/bluetooth_keep_test.c && ( cd "$T" && mkdir keep && ./bluetooth_keep "$T/keep" > keep.txt 2>&1; r=$?; [ $r = 0 ] && ! grep -q FAIL keep.txt && echo "PASS bluetooth_keep" || { echo "FAIL bluetooth_keep"; tail -5 keep.txt; exit 1; } ) || bad=1
 build settings tests/settings_test.c src/port/settings_page.c src/port/status_page.c && try settings "$T/settings" "$T"
 try install_text python3 tests/install_text_test.py
+try clean_logs python3 tests/clean_logs_test.py
 exit $bad

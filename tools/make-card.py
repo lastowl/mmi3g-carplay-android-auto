@@ -29,6 +29,11 @@ def main(parts, out):
     for f, to in OWN.items():
         if os.path.isfile(p(f)): os.makedirs(os.path.dirname(f"{out}/{to}"), exist_ok=True); shutil.copyfile(p(f), f"{out}/{to}")
         else: print("without", f, "(no CarPlay)" if to.startswith("mfi") else "(no Android Auto)")
+    # the card's scripts want both CarPlay files to exist; for Android Auto alone a placeholder is enough
+    if not (os.path.isfile(p("identity.pk8")) and os.path.isfile(p("certificate.p7b"))):
+        os.makedirs(out + "/mfi", exist_ok=True)
+        for f in ("identity.pk8", "certificate.p7b"): open(f"{out}/mfi/{f}", "w").write("placeholder, not a certificate: CarPlay does not work with this card\n")
+        print("placeholders written to mfi: this card is for Android Auto only")
     # wireless: only for firmware K0942_4
     if os.path.isfile(p("libbssservice.so")) and os.path.isfile(p("pss.cfg")):
         patch.main(p("libbssservice.so"), p("pss.cfg"), c + "/wireless")

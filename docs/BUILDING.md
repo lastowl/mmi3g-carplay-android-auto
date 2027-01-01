@@ -36,7 +36,7 @@ The Docker image name is set with `IMAGE`. With the same parts, this source give
 | `libmmi-tlscrypto.so` | OpenSSL 1.1.1 for the unit, as one library |
 | `tone880.wav`, `plug.wav`, `done.wav` | short sounds of your own, 44.1 kHz stereo |
 | `libbssservice.so`, `pss.cfg` | your unit's own files, for wireless (optional) |
-| `identity.pk8`, `certificate.p7b` | your own Apple accessory certificate (CarPlay) |
+| `identity.pk8`, `certificate.p7b` | your own Apple accessory certificate (CarPlay). Without them the card is for Android Auto only |
 | `cert.pem`, `key.pem` | an Android Auto head unit certificate (Android Auto) |
 
 The first word of `MODE.txt` chooses `run`, `install` or `remove`. The finished card holds Audi's files and your certificates: do not share it.
