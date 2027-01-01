@@ -61,6 +61,7 @@ struct H264 {
     u8 eb[EBS * 21];                                        /* a reference piece that sticks out of the picture */
     const u8 *h; int hbit, hlen;                            /* header bit reader */
     u32 tick, mended; int single; int full;
+    int qoff;                                               /* the edge filter does nothing for quantisers up to this one (-1: none) */
     u8 *tcn; int vpos, vend;                                /* the simpler coding (CAVLC): coefficients per 4x4 block (16 luma, 4 cb, 4 cr) of every macroblock; where the reader is, where the data ends (bits) */
 };
 static const MB mbnone = { .refi = { -2, -2, -2, -2 }, .type = 255, .one = 1 };
@@ -87,6 +88,12 @@ static
 #endif
 u8 cliptab[CR + 256 + CR];
 static u32 plain4[16], plain2[4]; static u8 off8[128];
+/* An iPhone's quiet pictures are full of residuals that add nothing: one small coefficient that comes out as 0 for every pixel (two of three macroblocks
+ * of a picture that stands still). They are recognised where they are read and not passed on, so nothing has to carry them to the pixels and find that out
+ * there. They still count as coefficients for everything that asks whether a block has any (the contexts of later blocks, the edge filter).
+ * null8: for an 8x8 block with a single coefficient at place p, the values from null8[p][0] to null8[p][1] add nothing. Found by asking add8 itself. */
+static s16 null8[64][2];
+#define NUL(e) ((u32)(((s32)(e) >> 16) + 32) < 64)           /* a first coefficient alone, or an average: (v + 32) >> 6 is 0 */
 #define CLIP (cliptab + CR)
 IL int clp(int v) { return (u32)v > 255 ? (v < 0 ? 0 : 255) : v; }
 
@@ -626,6 +633,7 @@ NI void chroma(H264 *d, int cbp, int intra) {
             for (q = o; q < cb->out; q++) c[*q & 3] = (s32)*q >> 16;
             x = c[0] + c[1]; y = c[0] - c[1]; z = c[2] + c[3]; w = c[2] - c[3];
             o[0] = (256 + 64 * k) | (u32)((x + z) * f >> 1) << 16; o[1] = (272 + 64 * k) | (u32)((y + w) * f >> 1) << 16; o[2] = (288 + 64 * k) | (u32)((x - z) * f >> 1) << 16; o[3] = (304 + 64 * k) | (u32)((y - w) * f >> 1) << 16; cb->out = o + 4;
+            if (!((cbp & 0x20) | intra) && NUL(o[0]) && NUL(o[1]) && NUL(o[2]) && NUL(o[3])) cb->out = o;      /* four averages of 0 and no detail to go with them */
         }
     }
     if (cbp & 0x20) {
@@ -670,12 +678,15 @@ NI void lumares(H264 *d, int cbp) {              /* 4x4 or 8x8 blocks, only read
     MB *m = d->m; int z, nz = 0, dcz = 0, r, in = INTRA(m->type);
     if (m->t8) {
         RC *k = d->rc + 5; k->tab = d->dq8[m->qp];
-        for (z = 0; z < 4; z++) if (cbp >> z & 1) { r = h264_resid8(&d->c, k, 64 * z); dcz |= (r & 1) << (4 * z); nz |= 0x33 << ((z & 1) * 2 + (z >> 1) * 8); }
+        for (z = 0; z < 4; z++) if (cbp >> z & 1) {
+            u32 *o = d->c.out; r = h264_resid8(&d->c, k, 64 * z); dcz |= (r & 1) << (4 * z); nz |= 0x33 << ((z & 1) * 2 + (z >> 1) * 8);
+            if (d->c.out == o + 1 && !in) { int v = (s32)o[0] >> 16; const s16 *n = null8[o[0] & 63]; if (v >= n[0] && v <= n[1]) d->c.out = o; }
+        }
     } else {
         static const u8 at[16] = {6,7,11,12,8,9,13,14,16,17,21,22,18,19,23,24};
         u32 an = d->A->type == 255 ? (in ? 0xffff : 0) : d->A->nz, bn = d->B->type == 255 ? (in ? 0xffff : 0) : d->B->nz, f = (bn >> 12) << 1 | (an >> 3 & 1) << 5 | (an >> 7 & 1) << 10 | (an >> 11 & 1) << 15 | (an >> 15) << 20;
         RC *k = d->rc + 2; k->tab = d->dq4[m->qp];
-        for (z = 0; z < 16; z++) { u32 p, t; if (!(cbp >> (z >> 2) & 1)) { z |= 3; continue; } p = at[z]; t = f >> (p - 5); r = h264_resid(&d->c, k, 16 * z, d->ctx + 93 + (t >> 4 & 1) + (t & 1) * 2); if (r) { dcz |= (r & 1) << z; f |= 1u << p; } }
+        for (z = 0; z < 16; z++) { u32 p, t; if (!(cbp >> (z >> 2) & 1)) { z |= 3; continue; } p = at[z]; t = f >> (p - 5); r = h264_resid(&d->c, k, 16 * z, d->ctx + 93 + (t >> 4 & 1) + (t & 1) * 2); if (r) { dcz |= (r & 1) << z; f |= 1u << p; if (r == 1 && !in && NUL(d->c.out[-1])) d->c.out--; } }
         nz = (f >> 6 & 15) | (f >> 11 & 15) << 4 | (f >> 16 & 15) << 8 | (f >> 21 & 15) << 12;
     }
     m->nz = nz; m->dcz = dcz;
@@ -839,6 +850,7 @@ NI void reconmv(H264 *d, int ry, int ru, int rv) {
 /* prediction and residual of an inter macroblock */
 static void recon(H264 *d) {
     MB *m = d->m; u32 *id = d->cur->id + 4 * d->k; int st = ST, cst = CST, ry = m->nz, ru = (m->dc & 2) | (m->nzc & 15), rv = (m->dc & 4) | (m->nzc & 0xf0);
+    if (!m->nco) ry = ru = rv = 0;                          /* coefficients that add nothing were not passed on */
     if (m->one && !m->mv0) {                                /* same place: straight from the reference, or nothing at all */
         const Buf *r = d->list[m->refi[0]]; const u32 *b = r->id + 4 * d->k; __PTRDIFF_TYPE__ o = r->mem - d->cur->mem;
         if (!ry) { if (id[0] != b[0]) { id[0] = b[0]; later(d, 0, d->dy, o); } }
@@ -1132,7 +1144,8 @@ NI void strong(H264 *d, const MB *l, const MB *t) {        /* l, t: left and upp
 }
 /* called for every macroblock after it is decoded: does its edge filter have work to do? If so, remember it */
 IL void strengths(H264 *d) {
-    MB *m = d->m; const MB *l = d->mx ? m - 1 : m, *t = d->my ? m - d->W : m; u32 nz = m->nz;
+    MB *m = d->m; const MB *l = d->mx ? m - 1 : m, *t = d->my ? m - d->W : m; u32 nz = m->nz; int q = d->qoff;
+    if (m->qp <= q && l->qp <= q && t->qp <= q) return;       /* the filter is off here */
     if (d->dbf) { if (d->dbf == 1) return; if (l->slice != m->slice) l = m; if (t->slice != m->slice) t = m; }
     if (!(nz | (l->nz & 0x8888) | (t->nz & 0xf000)) && (m->one & l->one & t->one) && m->mv0 == l->mv0 && m->mv0 == t->mv0 && *(u32 *)m->refb == *(const u32 *)l->refb && *(u32 *)m->refb == *(const u32 *)t->refb) return;      /* by far the most common case */
     strong(d, l, t);
@@ -1184,7 +1197,7 @@ NI void draw(H264 *d, int a, int b) {
         if (d->mx == d->W) { d->mx = 0; d->my++; }
         if (k == a || !d->mx) { d->dy = d->cur->p.y + d->my * 16 * ST + d->mx * 16; d->du = d->cur->p.u + d->my * 8 * CST + d->mx * 8; d->dv = d->cur->p.v + d->my * 8 * CST + d->mx * 8; }
         for (; n > 0; n--) { u32 v = *co++; if (!((u32)(__SIZE_TYPE__)co & 31)) PREF(co + 8); d->coef[v & 0xffff] = v >> 16; }
-        if (m->type == T_SKIP && !m->mv0) still(d, d->list[0]);
+        if (m->one && !m->nco && !m->mv0) still(d, d->list[m->refi[0]]);          /* skipped, or a residual that adds nothing (one is never set for intra) */
         else if (!INTRA(m->type)) recon(d);
         else { d->A = d->mx && AV(m - 1) ? m - 1 : &mbnone; d->B = d->my && AV(m - d->W) ? m - d->W : &mbnone; runsout(d); intradraw(d); }
         strengths(d);
@@ -1279,6 +1292,10 @@ NI int slice(H264 *d, int type, int ref) {
     cstart(&d->c, d->h + ((d->hbit + 7) >> 3), d->h + d->hlen); d->lastdqp = 0;
     if ((u32)d->dbf > 2) return -43;
     if (d->thra != d->dba + 1000 || d->thrb != d->dbb) { d->thra = d->dba + 1000; d->thrb = d->dbb; for (i = 0; i < 52; i++) { int ia = i + d->dba, ib = i + d->dbb; ia = ia < 0 ? 0 : ia > 51 ? 51 : ia; ib = ib < 0 ? 0 : ib > 51 ? 51 : ib; d->thr[i].on = alphat[ia] && betat[ib]; d->thr[i].a = alphat[ia] - 1; d->thr[i].b = betat[ib] - 1; d->thr[i].tc = tc0t[ia]; } }
+    /* The filter's thresholds are 0 for low quantisers: where a macroblock and its neighbours are that low, it has nothing to do, and the strengths need
+     * not be worked out. An iPhone's quiet pictures are like that (quantiser 10) nearly everywhere. The threshold of an edge comes from the average of two
+     * quantisers, luma or chroma, so it is off whenever it is off for the larger one: "on" never goes back to 0 as the quantiser rises. */
+    { int q = 0; while (q < 52 && !(d->thr[q].on | d->thr[d->qpc[0][q]].on | d->thr[d->qpc[1][q]].on)) q++; d->qoff = q - 1; }
     if (d->isP) d->rb0 = 0x01010101u * (u32)(d->list[0] - d->b);
     if ((r = d->cabac ? blocks(d, first) : vblocks(d, first)) < 0) return r;
     if (d->done < d->total) return r >= d->total ? -42 : 0;
@@ -1312,6 +1329,11 @@ H264 *h264_open(void *mem, int w, int h) {
     d->co0 = (u32 *)p; p += AL(W * 400 * 4 * (BATCH < H ? BATCH : H)); d->rbsp = p; d->rbspcap = W * H * 400 + 4000; d->tcn = p + AL(W * H * 400 + 4096) + 0; vtables(); d->maxw = W * 16; d->maxh = H * 16;
     for (i = 0; i < 128; i++) { int k = i >> 1; for (j = 0; j < 4; j++) CT[i].lps[j] = LPS[k * 4 + j]; CT[i].nm = ((k < 62 ? k + 1 : k) * 2 + (i & 1)) * 8; CT[i].nl = (TL[k] * 2 + (k ? i & 1 : !(i & 1))) * 8; }
     for (i = -CR; i < 256 + CR; i++) CLIP[i] = clp(i);
+    for (i = 0; i < 64; i++) for (j = 0; j < 2; j++) {
+        s16 b[64] __attribute__((aligned(4))); u8 px[64]; int v = 0; memset(b, 0, sizeof b); memset(px, 128, sizeof px);
+        do { v += j ? 1 : -1; b[i] = v; } while (v > -2000 && v < 2000 && !add8(px, 8, b));      /* add8 leaves b empty again */
+        null8[i][j] = v + (j ? -1 : 1);
+    }
     for (m = 0; m < 52; m++) {
         for (i = 0; i < 16; i++) { int p_ = zz4[i]; d->dq4[m][i] = (u32)(v4[m % 6][(p_ & 1) && (p_ & 4) ? 1 : (p_ & 1) || (p_ & 4) ? 2 : 0] << (m / 6)) << 16 | p_; }
         d->dqdc[m] = d->dq4[m][0] >> 16;
