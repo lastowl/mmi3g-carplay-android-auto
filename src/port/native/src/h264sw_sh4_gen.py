@@ -2,7 +2,8 @@
 """Writes h264sw_sh4.S: the three half-pixel filters of h264sw.c for the SH-4A. SPDX-License-Identifier: MIT
 Two pixels per register, 16 bits each. A packed value is one exact 32-bit sum hi*65536+lo; only before a mask must both halves be
 positive. A result with bits above 255 (or below zero) goes to a slow path that adds the bias back and uses the clipping table.
-  void mmi_fh(d, ds, s, ss, w, h), mmi_fv(same); int mmi_fhv(same): 1 = not done (extreme values), the C version must do it."""
+  void mmi_fh(d, ds, s, ss, w, h), mmi_fv(same); int mmi_fhv(same): 1 = not done (extreme values), the C version must do it.
+The arithmetic decoder as well: h264_bin, h264_resid, h264_resid8, the same results as the C versions in h264sw.c (cabac() below)."""
 o=[];lab=0
 def e(*l):
     for x in l:o.append('\t'+x)
@@ -168,6 +169,116 @@ def fhv():
     for k in range(3,6):stub(st[k][0],st[k][1],T,ROT[k],0,'slow6')
     L(doneB);e('add #4,r15','mov.l @(8,r15),r0','add #4,r0','mov.l r0,@(8,r15)','mov.l @(16,r15),r0','add #8,r0','mov.l r0,@(16,r15)','mov.l @(4,r15),r0','add #-4,r0','tst r0,r0','bt/s 9f','mov.l r0,@(4,r15)','bra '+strip,'nop')
     L('9');const('r0',str(F));e('add r0,r15','mov #0,r0');pop();e('rts','nop');pool()
+# ---------------------------------------------------------------- arithmetic decoder
+# State as in struct CB of h264sw.c: R range (256 to 510), V value, B spare bits; the next byte stays in the struct, only refill() needs it.
+# A context holds the offset of its line in the table CT: 4 bytes range of the unlikely value, then the next context after a likely and
+# after an unlikely value. Bit 3 of a context is its likely value. CT4 is CT - 4, so that R >> 6 (4 to 7) picks the range directly.
+def cabac():
+    R,V,B,CTX='r4','r5','r6','r7';ROW,LL,SC='r1','r2','r3';CT4,M6,C255,FP='r8','r9','r10','r11'
+    E2,LA,X='r12','r13','r14'                      # which places: last context to ask, distance to "was it the last?", context of that question
+    C1,C2,OUT,A='r12','r13','r14','r7'             # how big: context for "more than 1?", for "more still?", the list, the size
+    cCC,cBASE,cTABX,cLIM,cRET,cK,cSG,cLA=0,4,8,12,16,20,24,28;FRAME=32     # our own values on the stack, from FP
+    late=[]
+    def head(n):e('.align 5','.global '+n,'.type %s,@function'%n);L(n)
+    # One decision with the context at ctx. Goes to one or zero (give exactly one of them), else straight on. The two rare cases come later (flush)
+    def decide(ctx,one=None,zero=None):
+        i=new('d');lps,ren,back,cont=i+'l',i+'r',i+'b',i+'c'
+        e('mov.w @%s,%s'%(ctx,ROW),'mov %s,r0'%R,'shld %s,r0'%M6,'add %s,%s'%(CT4,ROW),'mov.b @(r0,%s),%s'%(ROW,LL),'extu.b %s,%s'%(LL,LL),'sub %s,%s'%(LL,R))
+        e('mov %s,%s'%(R,SC),'shld %s,%s'%(B,SC),'cmp/hi %s,%s'%(V,SC),'bf/s '+lps,'mov.w @(8,%s),r0'%ROW,'mov.w r0,@'+ctx,'cmp/hi %s,%s'%(C255,R),'bf '+ren)
+        L(back);e('tst #8,r0','bf '+one if one else 'bt '+zero);L(cont)
+        late.append((ctx,lps,ren,back,one or cont,zero or cont))
+    def flush():
+        for ctx,lps,ren,back,t1,t0 in late:
+            L(ren);e('add %s,%s'%(R,R),'add #-1,'+B,'cmp/pz '+B,'bt '+back,'bsr .Lrefill','nop','bra '+back,'nop')       # likely value, range under 256: one shift
+            L(lps);e('sub %s,%s'%(SC,V),'mov %s,%s'%(LL,SC),'shlr2 '+SC,'shlr '+SC);const('r0','.Llpsn')                  # the unlikely value
+            e('mov.b @(r0,%s),%s'%(SC,SC),'mov.w @(10,%s),r0'%ROW,'mov.w @%s,%s'%(ctx,ROW),'shld %s,%s'%(SC,LL),'mov.w r0,@'+ctx,'sub %s,%s'%(SC,B),'cmp/pz '+B,'bt/s 1f','mov %s,%s'%(LL,R),'bsr .Lrefill','nop')
+            L('1');e('mov %s,r0'%ROW,'tst #8,r0','bf 2f','bra '+t1,'nop');L('2');e('bra '+t0,'nop')
+        del late[:];pool()
+    def enter():
+        for r in (8,9,10,11,12,13,14):e('mov.l r%d,@-r15'%r)
+        e('sts.l pr,@-r15','add #-%d,r15'%FRAME,'mov r15,'+FP,'mov.l r4,@(%d,%s)'%(cCC,FP),'mov.l r6,@(%d,%s)'%(cBASE,FP),'mov.l r5,@(%d,%s)'%(cK,FP))
+        e('mov.l @(24,r4),'+CT4,'mov #-6,'+M6,'mov #-1,'+C255,'add #-4,'+CT4,'extu.b %s,%s'%(C255,C255),'mov.l @(4,r4),'+V,'mov.l @(8,r4),'+B,'mov.l @r4,'+R)
+    def leave(out):                                 # r0 = what we return
+        e('mov.l @(%d,%s),%s'%(cCC,FP,ROW),'mov.l %s,@%s'%(R,ROW),'mov.l %s,@(4,%s)'%(V,ROW),'mov.l %s,@(8,%s)'%(B,ROW))
+        if out:e('mov.l %s,@(20,%s)'%(OUT,ROW))
+        e('add #%d,r15'%FRAME,'lds.l @r15+,pr')
+        for r in (14,13,12,11,10,9):e('mov.l @r15+,r%d'%r)
+        e('rts','mov.l @r15+,r8')
+    # How big are the coefficients found? The places lie on the stack, the last one on top. eight: an 8x8 block
+    def levels(eight,p):
+        coef,sign,sback,sfill,store,gt1,c2top,c2done=[p+x for x in ('coef','sign','sback','sfill','store','gt1','c2top','c2done')]
+        e('mov.l @r15,r0')                                                                            # on top lies the last place. If that is the first one, it is the only one: we return 1
+        if eight:e('mov %s,%s'%(E2,ROW),'add #-62,'+ROW)
+        else:e('mov.l @(%d,%s),%s'%(cSG,FP,ROW))
+        e('cmp/eq r0,'+ROW,'mov.l @(%d,%s),r0'%(cK,FP),'movt '+LL,'mov.l @(8,r0),'+C1,'mov.l %s,@(%d,%s)'%(LL,cRET,FP))
+        e('mov %s,%s'%(C1,C2),'add #10,'+C2,'add #2,'+C1,'mov %s,r0'%C1,'add #6,r0','mov.l r0,@(%d,%s)'%(cLIM,FP),'mov.l @(%d,%s),r0'%(cCC,FP),'mov.l @(20,r0),'+OUT)
+        L(coef);decide(C1,one=gt1)
+        e('mov.l @(%d,%s),r0'%(cLIM,FP),'cmp/eq r0,'+C1,'bt/s '+sign,'mov #1,'+A,'add #2,'+C1)
+        L(sign);e('add #-1,'+B,'cmp/pz '+B,'bf '+sfill)                                               # plus or minus
+        L(sback);e('mov %s,%s'%(R,SC),'shld %s,%s'%(B,SC),'cmp/hs %s,%s'%(SC,V),'bf '+store,'sub %s,%s'%(SC,V),'neg %s,%s'%(A,A))
+        L(store);e('mov.l @r15+,r0','mov.l @(%d,%s),%s'%(cTABX,FP,ROW),'shll2 r0' if eight else 'add r0,r0','mov.l @(r0,%s),%s'%(ROW,LL),'mov.l @(%d,%s),%s'%(cBASE,FP,ROW))
+        e('swap.w %s,r0'%LL,'extu.w r0,r0','mul.l r0,'+A,'extu.w %s,%s'%(LL,LL),'add %s,%s'%(ROW,LL),'sts macl,r0')
+        if eight:e('add #2,r0','shlr2 r0')
+        e('shll16 r0','or %s,r0'%LL,'mov.l r0,@'+OUT,'cmp/eq r15,'+FP,'bf/s '+coef,'add #4,'+OUT)
+        e('mov.l @(%d,%s),r0'%(cRET,FP),'neg r0,r0','add #2,r0');leave(1)
+        L(sfill);e('bsr .Lrefill','nop','bra '+sback,'nop');flush()
+        L(gt1);e('mov #2,'+A);L(c2top);decide(C2,zero=c2done)
+        e('add #1,'+A,'mov %s,r0'%A,'cmp/eq #15,r0','bf '+c2top,'mov #0,'+ROW)                       # 15 or more: the rest comes without contexts. First how many bits
+        L('3');e('add #-1,'+B,'cmp/pz '+B,'bt 4f','bsr .Lrefill','nop')
+        L('4');e('mov %s,%s'%(R,SC),'shld %s,%s'%(B,SC),'cmp/hs %s,%s'%(SC,V),'bf 5f','sub %s,%s'%(SC,V),'mov %s,r0'%ROW,'cmp/eq #20,r0','bt 5f','bra 3b','add #1,'+ROW)
+        L('5');e('mov #1,'+A)
+        L('6');e('tst %s,%s'%(ROW,ROW),'bt 8f','add #-1,'+ROW,'add #-1,'+B,'cmp/pz '+B,'bt 7f','bsr .Lrefill','nop')
+        L('7');e('mov %s,%s'%(R,SC),'shld %s,%s'%(B,SC),'cmp/hs %s,%s'%(SC,V),'bf/s 6b','add %s,%s'%(A,A),'sub %s,%s'%(SC,V),'bra 6b','add #1,'+A)
+        L('8');e('add #14,'+A)
+        L(c2done);e('mov.l @(%d,%s),r0'%(cK,FP),'mov.l @(8,r0),'+C1,'mov.l @(20,r0),r0','mov.l %s,@(%d,%s)'%(C1,cLIM,FP),'add %s,r0'%C1,'cmp/eq r0,'+C2,'bt 9f','add #2,'+C2)
+        L('9');e('bra '+sign,'nop');flush()
+
+    e('.section .rodata','.align 2');L('.Llpsn');e('.byte 6,5,4,4,3,3,3,3,2,2,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1','.text')
+    # int h264_bin(CB *c, u16 *ctx): one decision, 0 or 1. Nothing but r0 to r7
+    head('h264_bin')
+    e('mov.w @r5,r3','mov.l @(24,r4),r2','mov.l @r4,r1','add r3,r2','mov r1,r0','mov #-6,r6','shld r6,r0','and #3,r0','mov.b @(r0,r2),r0','mov.l @(8,r4),r6','extu.b r0,r0','sub r0,r1')
+    e('mov r1,r7','shld r6,r7','mov.l @(4,r4),r3','cmp/hi r3,r7','bf .Lblps','mov.w @(4,r2),r0','mov.w .Lbk255,r7','cmp/hi r7,r1','bf/s .Lbren','mov.w r0,@r5','mov.l r1,@r4')
+    L('.Lbret');e('shlr2 r0','shlr r0','rts','and #1,r0')
+    L('.Lbren');e('add r1,r1','add #-1,r6','mov.l r1,@r4','cmp/pz r6','bt/s .Lbret','mov.l r6,@(8,r4)')
+    L('.Lbfill');e('add #16,r6','mov.l @(12,r4),r2','shll16 r3','mov.l r6,@(8,r4)','mov.b @r2+,r1','extu.b r1,r1','shll8 r1','or r1,r3','mov.b @r2+,r1','extu.b r1,r1','or r1,r3','mov.l r2,@(12,r4)','bra .Lbret','mov.l r3,@(4,r4)')
+    L('.Lblps');e('sub r7,r3','mov r0,r1','shlr2 r0','shlr r0');const('r7','.Llpsn')
+    e('mov.b @(r0,r7),r7','mov.w @(6,r2),r0','mov.w @r5,r2','shld r7,r1','mov.w r0,@r5','sub r7,r6','mov.l r1,@r4','mov.l r3,@(4,r4)','mov.l r6,@(8,r4)','mov r2,r0','xor #8,r0','cmp/pz r6','bt .Lbret','bra .Lbfill','nop')
+    e('.align 1');L('.Lbk255');e('.word 255');pool()
+    # two more bytes. Only LL and SC change
+    L('.Lrefill');e('mov.l @(%d,%s),%s'%(cCC,FP,LL),'shll16 '+V,'mov.l @(12,%s),%s'%(LL,LL),'add #16,'+B,'mov.b @%s+,%s'%(LL,SC),'extu.b %s,%s'%(SC,SC),'shll8 '+SC,'or %s,%s'%(SC,V))
+    e('mov.b @%s+,%s'%(LL,SC),'extu.b %s,%s'%(SC,SC),'or %s,%s'%(SC,V),'mov.l @(%d,%s),%s'%(cCC,FP,SC),'rts','mov.l %s,@(12,%s)'%(LL,SC))
+
+    # int h264_resid(CB *c, const RC *k, u32 base, u16 *flag): one block of coefficients. flag: context of its "coded" flag, 0 = it has none, the block is there.
+    # Adds to the list at c->out: place | value << 16. Returns 0 = nothing, 1 = only the first coefficient, 2 = more.
+    # Most blocks are not there: that answer needs r0 to r3 only and nothing on the stack
+    head('h264_resid')
+    e('tst r7,r7','bt .Lr4body','mov.w @r7,r3','mov.l @(24,r4),r2','mov.l @r4,r1','add r3,r2','mov r1,r0','mov #-6,r3','shld r3,r0','and #3,r0','mov.b @(r0,r2),r0','mov.l @(8,r4),r3','extu.b r0,r0','sub r0,r1')
+    e('mov r1,r0','shld r3,r0','mov.l @(4,r4),r3','cmp/hi r3,r0','bf .Lr4lps','mov.w @(4,r2),r0','mov.w .Lrk255,r3','cmp/hi r3,r1','bf/s .Lr4ren','mov.w r0,@r7','tst #8,r0','mov.l r1,@r4','bf .Lr4body','rts','mov #0,r0')
+    L('.Lr4ren');e('add r1,r1','mov.l @(8,r4),r3','mov.l r1,@r4','add #-1,r3','cmp/pz r3','bt/s 1f','mov.l r3,@(8,r4)','add #16,r3','mov.l @(12,r4),r2','mov.l r3,@(8,r4)','mov.l @(4,r4),r3','shll16 r3')
+    e('mov.b @r2+,r1','extu.b r1,r1','shll8 r1','or r1,r3','mov.b @r2+,r1','extu.b r1,r1','or r1,r3','mov.l r2,@(12,r4)','mov.l r3,@(4,r4)')
+    L('1');e('tst #8,r0','bf .Lr4body','rts','mov #0,r0')
+    L('.Lr4lps');e('sub r0,r3','mov.l @r4,r0','mov.l r3,@(4,r4)','sub r1,r0','mov r0,r1','shlr2 r0','shlr r0');const('r3','.Llpsn')          # the unlikely value: r0 = range of it
+    e('mov.b @(r0,r3),r3','mov.w @(6,r2),r0','mov.w @r7,r2','shld r3,r1','mov.w r0,@r7','mov.l @(8,r4),r0','mov.l r1,@r4','sub r3,r0','cmp/pz r0','bt/s 2f','mov.l r0,@(8,r4)')
+    e('add #16,r0','mov.l @(12,r4),r1','mov.l r0,@(8,r4)','mov.l @(4,r4),r3','shll16 r3','mov.b @r1+,r0','extu.b r0,r0','shll8 r0','or r0,r3','mov.b @r1+,r0','extu.b r0,r0','or r0,r3','mov.l r1,@(12,r4)','mov.l r3,@(4,r4)')
+    L('2');e('mov r2,r0','tst #8,r0','bt .Lr4body','rts','mov #0,r0','.align 1');L('.Lrk255');e('.word 255');pool()
+    L('.Lr4body');enter()
+    e('mov.l @(%d,%s),%s'%(cK,FP,ROW),'mov.l @%s,%s'%(ROW,CTX),'mov.l @(16,%s),%s'%(ROW,E2),'mov.l @(4,%s),%s'%(ROW,LA),'mov.l @(12,%s),r0'%ROW,'add %s,%s'%(CTX,E2),'mov.l %s,@(%d,%s)'%(CTX,cSG,FP))
+    e('mov %s,%s'%(CTX,LL),'add #-2,'+E2,'add %s,%s'%(LL,LL),'sub %s,r0'%LL,'mov.l r0,@(%d,%s)'%(cTABX,FP))
+    L('.Lr4top');decide(CTX,one='.Lr4one')                                                # is there a coefficient at this place?
+    L('.Lr4next');e('cmp/eq %s,%s'%(CTX,E2),'bf/s .Lr4top','add #2,'+CTX,'bra .Lr4lev','mov.l %s,@-r15'%CTX);flush()      # the last place needs no question
+    L('.Lr4one');e('mov.l %s,@-r15'%CTX,'mov %s,%s'%(CTX,X),'add %s,%s'%(LA,X));decide(X,zero='.Lr4next');e('bra .Lr4lev','nop');flush()      # yes. Was it the last one?
+    L('.Lr4lev');levels(0,'.Lr4')
+
+    # int h264_resid8(CB *c, const RC *k, u32 base): an 8x8 block. Its contexts are looked up: k->end points to 63 offsets for "is there one here?",
+    # and 64 further on to those for "was it the last?"
+    head('h264_resid8');enter()
+    e('mov.l @(%d,%s),%s'%(cK,FP,ROW),'mov.l @(16,%s),%s'%(ROW,CTX),'mov.l @%s,r0'%ROW,'mov.l r0,@(%d,%s)'%(cSG,FP),'mov.l @(4,%s),r0'%ROW,'mov.l r0,@(%d,%s)'%(cLA,FP),'mov.l @(12,%s),r0'%ROW)
+    e('mov %s,%s'%(CTX,E2),'add #63,'+E2,'mov %s,%s'%(CTX,LL),'add #1,'+LL,'shll2 '+LL,'sub %s,r0'%LL,'mov.l r0,@(%d,%s)'%(cTABX,FP))
+    L('.Lr8top');e('mov.b @%s+,r0'%CTX,'mov.l @(%d,%s),%s'%(cSG,FP,X),'add r0,'+X);decide(X,one='.Lr8one')
+    L('.Lr8next');e('cmp/eq %s,%s'%(CTX,E2),'bf .Lr8top','add #1,'+CTX,'bra .Lr8lev','mov.l %s,@-r15'%CTX);flush()
+    L('.Lr8one');e('mov.l %s,@-r15'%CTX,'mov #63,r0','mov.b @(r0,%s),r0'%CTX,'mov.l @(%d,%s),%s'%(cLA,FP,X),'add r0,'+X);decide(X,zero='.Lr8next');e('bra .Lr8lev','nop');flush()
+    L('.Lr8lev');levels(1,'.Lr8')
 o.append('/* written by gen_mc.py, do not edit. SPDX-License-Identifier: MIT */');e('.text')
 slow('slow5','0x00500050','0x07ff07ff','mmi_h264_cliptab+4352-80');fh();fv();fhv();slow('slow6','0x00a000a0','0x03ff03ff','mmi_h264_cliptab+4352-160')
+cabac()
 e('.section .note.GNU-stack,"",@progbits');print('\n'.join(o))

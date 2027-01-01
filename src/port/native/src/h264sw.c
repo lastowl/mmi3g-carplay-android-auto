@@ -131,7 +131,10 @@ static int cterm(CB *c) {
 }
 static void cstart(CB *c, const u8 *p, const u8 *end) { c->ct = CT; c->p = p + 2; c->end = end; c->val = (u32)p[0] << 8 | p[1]; c->bits = 7; c->range = 510; }
 
-#ifndef __mips__                                            /* MIPS has these by hand: h264_mips.S */
+#if defined(H264_ASM) && defined(H264_SH4A) && !defined(H264_C_CABAC)
+#define H264_BY_HAND                                        /* the SH-4A has these by hand as well: h264sw_sh4.S */
+#endif
+#if !defined(__mips__) && !defined(H264_BY_HAND)            /* MIPS has these by hand: h264_mips.S */
 int h264_bin(CB *c, u16 *st) { return cdec(c, st) >> 3; }
 static int levels(CB *cc, CB c, const RC *k, u32 base, const u8 *pos, int n, int eight) {
     const u8 *q = pos + n; u16 *c1 = k->ab + 1, *c2 = k->ab + 5, *lim = k->ab + 4, *max2 = (u16 *)((u8 *)k->ab + k->max2); u32 *o = c.out;
@@ -184,8 +187,10 @@ IL u32 ld32(const u8 *p) { return ((const struct { u32 v; } __attribute__((packe
 #endif
 #define LO(v) ((v) & mff)                                   /* mff: 0x00ff00ff */
 #define HI(v) ((v) >> 8 & mff)
-/* All of these work in place. 4x4: two columns are done at once, one in each half of a register, with constants added that keep both halves positive */
-NI void add4(u8 *d, int ds, s16 *b) {
+/* All of these work in place. 4x4: two columns are done at once, one in each half of a register, with constants added that keep both halves positive.
+ * add4, add8 return 0 when there was nothing to add: an iPhone sends a small coefficient for half of all blocks of a picture that stands still,
+ * and nearly all of those come out as zero for every pixel. Whoever keeps track of what changed (recon) needs to know */
+NI int add4(u8 *d, int ds, s16 *b) {
     s16 t[16] __attribute__((aligned(4))); int i; KEEP(m80, 0x80008000);
     UNROLL for (i = 0; i < 4; i++) {
         s16 *r = b + 4 * i, *q = t + 4 * i; u32 w0 = ((u32 *)r)[0], w1 = ((u32 *)r)[1];
@@ -199,11 +204,13 @@ NI void add4(u8 *d, int ds, s16 *b) {
         e = u0 + u2 + ma; f = u0 - u2 + mb; h = u1 + s3 + mc_; g = s1 - u3 + md; \
         o0 = (e + h) >> 6 & m3f; o1 = (f + g) >> 6 & m3f; o2 = (f - g) >> 6 & m3f; o3 = (e - h) >> 6 & m3f;
         HALF(a0, a1, a2, a3, 0) HALF(b0, b1, b2, b3, 1)
+        if (!((a0 ^ m2) | (a1 ^ m2) | (a2 ^ m2) | (a3 ^ m2) | (b0 ^ m2) | (b1 ^ m2) | (b2 ^ m2) | (b3 ^ m2))) return 0;      /* m2 in both halves: add 0 */
 #define LINE(a, b) do { u32 x = *(const u32 *)d, lo = (LO(x) + a) ^ m2, hi = (HI(x) + b) ^ m2; \
         if (__builtin_expect(!((lo | hi) & mt), 1)) *(u32 *)d = lo | hi << 8; \
         else { lo ^= m2; hi ^= m2; d[0] = cl[lo & 0xffff]; d[1] = cl[hi & 0xffff]; d[2] = cl[lo >> 16]; d[3] = cl[hi >> 16]; } d += ds; } while (0)
         LINE(a0, b0); LINE(a1, b1); LINE(a2, b2); LINE(a3, b3);
     }
+    return 1;
 }
 /* the same value v for a whole block, w = 4 or 8, h lines */
 IL void addv(u8 *d, int ds, int v, int w, int h) {
@@ -216,25 +223,55 @@ IL void addv(u8 *d, int ds, int v, int w, int h) {
 }
 NI void addv4(u8 *d, int ds, int v) { addv(d, ds, v, 4, 4); }
 NI void addv8(u8 *d, int ds, int v) { addv(d, ds, v, 8, 8); }
-NI void add8(u8 *d, int ds, s16 *b) {
-    int i; s16 t[64] __attribute__((aligned(4)));           /* turned: one line of t = one column of the picture */
+#define PUT(v) *p = cl[*p + ((v) >> 6)]; p += ds
+#define PUTN(v) do { int v_ = (v) >> 6; if (v_) { *p = cl[*p + v_]; any = 1; } p += ds; } while (0)      /* most of these are 0 */
+/* Nearly all 8x8 blocks have coefficients in one line only (mostly a single small one). Then every column of the picture gets a transform with one
+ * value v in place j and zeros elsewhere: the same sums as in add8 below with the zeros left out, so the same result. t: that line, already transformed */
+NI int add8one(u8 *d, int ds, const s16 *t, int j) {
+    int x, any = 0; const u8 *cl = CLIP;
+    for (x = 0; x < 8; x++) {
+        int v = t[x], b0 = 32, b2 = 32, b4 = 32, b6 = 32, b1 = 0, b3 = 0, b5 = 0, b7 = 0; u8 *p = d + x;
+        if ((u32)(v + 20) <= 40) continue;                  /* up to 20 either way every sum below stays between 0 and 63: nothing to add. Most columns end here */
+        switch (j) {
+        case 0: b0 = b2 = b4 = b6 = v + 32; break;
+        case 1: { int a7 = v + (v >> 1); b1 = a7 >> 2; b7 = a7; b3 = v + (-v >> 2); b5 = (v >> 2) + v; } break;
+        case 2: b0 = 32 + v; b2 = 32 + (v >> 1); b4 = 32 - (v >> 1); b6 = 32 - v; break;
+        case 3: { int a1 = -v, a3 = -v - (v >> 1); b1 = a1 + (v >> 2); b7 = v - (a1 >> 2); b3 = a3; b5 = a3 >> 2; } break;
+        case 4: b0 = b6 = v + 32; b2 = b4 = 32 - v; break;
+        case 5: { int a5 = v + (v >> 1); b1 = v + (v >> 2); b7 = v - (v >> 2); b3 = a5 >> 2; b5 = -a5; } break;
+        case 6: b0 = 32 + (v >> 1); b2 = 32 - v; b4 = 32 + v; b6 = 32 - (v >> 1); break;
+        default: { int a1 = -v - (v >> 1); b1 = a1; b7 = -(a1 >> 2); b3 = v + (v >> 2); b5 = (v >> 2) - v; } break;
+        }
+        PUTN(b0 + b7); PUTN(b2 + b5); PUTN(b4 + b3); PUTN(b6 + b1); PUTN(b6 - b1); PUTN(b4 - b3); PUTN(b2 - b5); PUTN(b0 - b7);
+    }
+    return any;
+}
+#define ROW8(r, q, n) do { \
+        int r1 = r[1], r3 = r[3], r5 = r[5], r7 = r[7], a0 = r[0] + r[4], a2 = r[0] - r[4], a4 = (r[2] >> 1) - r[6], a6 = r[2] + (r[6] >> 1), b0 = a0 + a6, b2 = a2 + a4, b4 = a2 - a4, b6 = a0 - a6; \
+        int a1 = r5 - r3 - r7 - (r7 >> 1), a3 = r1 + r7 - r3 - (r3 >> 1), a5 = r7 - r1 + r5 + (r5 >> 1), a7 = r3 + r5 + r1 + (r1 >> 1); \
+        int b1 = a1 + (a7 >> 2), b7 = a7 - (a1 >> 2), b3 = a3 + (a5 >> 2), b5 = (a3 >> 2) - a5; \
+        q[0] = b0 + b7; q[n] = b2 + b5; q[2 * n] = b4 + b3; q[3 * n] = b6 + b1; q[4 * n] = b6 - b1; q[5 * n] = b4 - b3; q[6 * n] = b2 - b5; q[7 * n] = b0 - b7; \
+        ((u32 *)r)[0] = 0; ((u32 *)r)[1] = 0; ((u32 *)r)[2] = 0; ((u32 *)r)[3] = 0; } while (0)
+NI int add8(u8 *d, int ds, s16 *b) {
+    int i, m = 0; s16 t[64] __attribute__((aligned(4)));    /* turned: one line of t = one column of the picture */
+    for (i = 0; i < 8; i++) { const u32 *w = (const u32 *)(b + 8 * i); if (w[0] | w[1] | w[2] | w[3]) m |= 1 << i; }
+    if (!(m & (m - 1))) {                                   /* one line (or none) */
+        static const u8 which[9] = {0, 0, 1, 0, 2, 0, 0, 0, 3}; int j; s16 *r;
+        if (!m) return 0; j = m & 15 ? which[m & 15] : 4 + which[m >> 4]; r = b + 8 * j; ROW8(r, t, 1); return add8one(d, ds, t, j);
+    }
     for (i = 0; i < 8; i++) {
-        s16 *r = b + 8 * i, *q = t + i; u32 w0 = ((u32 *)r)[0], w1 = ((u32 *)r)[1], w2 = ((u32 *)r)[2], w3 = ((u32 *)r)[3];
-        if (!(w0 | w1 | w2 | w3)) { q[0] = q[8] = q[16] = q[24] = q[32] = q[40] = q[48] = q[56] = 0; continue; }
-        int r1 = r[1], r3 = r[3], r5 = r[5], r7 = r[7], a0 = r[0] + r[4], a2 = r[0] - r[4], a4 = (r[2] >> 1) - r[6], a6 = r[2] + (r[6] >> 1), b0 = a0 + a6, b2 = a2 + a4, b4 = a2 - a4, b6 = a0 - a6;
-        int a1 = r5 - r3 - r7 - (r7 >> 1), a3 = r1 + r7 - r3 - (r3 >> 1), a5 = r7 - r1 + r5 + (r5 >> 1), a7 = r3 + r5 + r1 + (r1 >> 1);
-        int b1 = a1 + (a7 >> 2), b7 = a7 - (a1 >> 2), b3 = a3 + (a5 >> 2), b5 = (a3 >> 2) - a5;
-        q[0] = b0 + b7; q[8] = b2 + b5; q[16] = b4 + b3; q[24] = b6 + b1; q[32] = b6 - b1; q[40] = b4 - b3; q[48] = b2 - b5; q[56] = b0 - b7;
-        ((u32 *)r)[0] = 0; ((u32 *)r)[1] = 0; ((u32 *)r)[2] = 0; ((u32 *)r)[3] = 0;
+        s16 *r = b + 8 * i, *q = t + i;
+        if (!(m >> i & 1)) { q[0] = q[8] = q[16] = q[24] = q[32] = q[40] = q[48] = q[56] = 0; continue; }
+        ROW8(r, q, 8);
     }
     for (i = 0; i < 8; i++) {
         s16 *r = t + 8 * i; u8 *p = d + i; const u8 *cl = CLIP;
         int r1 = r[1], r3 = r[3], r5 = r[5], r7 = r[7], a0 = r[0] + r[4] + 32, a2 = r[0] - r[4] + 32, a4 = (r[2] >> 1) - r[6], a6 = r[2] + (r[6] >> 1), b0 = a0 + a6, b2 = a2 + a4, b4 = a2 - a4, b6 = a0 - a6;
         int a1 = r5 - r3 - r7 - (r7 >> 1), a3 = r1 + r7 - r3 - (r3 >> 1), a5 = r7 - r1 + r5 + (r5 >> 1), a7 = r3 + r5 + r1 + (r1 >> 1);
         int b1 = a1 + (a7 >> 2), b7 = a7 - (a1 >> 2), b3 = a3 + (a5 >> 2), b5 = (a3 >> 2) - a5;
-#define PUT(v) *p = cl[*p + ((v) >> 6)]; p += ds
         PUT(b0 + b7); PUT(b2 + b5); PUT(b4 + b3); PUT(b6 + b1); PUT(b6 - b1); PUT(b4 - b3); PUT(b2 - b5); PUT(b0 - b7);
     }
+    return 1;
 }
 
 /* ---------------------------------------------------------------- motion compensation */
@@ -644,18 +681,19 @@ NI void lumares(H264 *d, int cbp) {              /* 4x4 or 8x8 blocks, only read
     m->nz = nz; m->dcz = dcz;
 }
 /* add the luma residual to the 16x16 pixels at p */
-NI void addluma(H264 *d, u8 *p, int ds) {
-    MB *m = d->m; int z, i, nz = m->nz; u32 dcz = m->dcz; s16 *c = d->coef;
+NI int addluma(H264 *d, u8 *p, int ds) {                    /* 0: nothing changed */
+    MB *m = d->m; int z, i, nz = m->nz, any = 0; u32 dcz = m->dcz; s16 *c = d->coef;
     for (z = 0; z < 16; z += 4, c += 64) {
         u8 *o = p + (z >> 3) * 8 * ds + (z & 4) * 2; int n = nz >> ((z >> 3) * 8 + (z & 4) / 2);
         if (!(n & 0x33)) continue;
-        if (m->t8) { if (dcz >> z & 1) { addv8(o, ds, (c[0] + 32) >> 6); c[0] = 0; } else add8(o, ds, c); continue; }
+        if (m->t8) { if (dcz >> z & 1) { int v = (c[0] + 32) >> 6; addv8(o, ds, v); c[0] = 0; any |= v; } else any |= add8(o, ds, c); continue; }
         UNROLL for (i = 0; i < 4; i++) {
             u8 *q = o + (i >> 1) * 4 * ds + (i & 1) * 4; s16 *b = c + 16 * i;
             if (!(n >> ((i >> 1) * 4 + (i & 1)) & 1)) continue;
-            if (dcz >> (z + i) & 1) { addv4(q, ds, (b[0] + 32) >> 6); b[0] = 0; } else add4(q, ds, b);
+            if (dcz >> (z + i) & 1) { int v = (b[0] + 32) >> 6; addv4(q, ds, v); b[0] = 0; any |= v; } else any |= add4(q, ds, b);
         }
     }
+    return any;
 }
 /* the lines above this macroblock, for intra prediction (nothing in this slice has been filtered yet) */
 NI void tops(H264 *d, int av) {
@@ -804,7 +842,8 @@ static void recon(H264 *d) {
     if (m->one && !m->mv0) {                                /* same place: straight from the reference, or nothing at all */
         const Buf *r = d->list[m->refi[0]]; const u32 *b = r->id + 4 * d->k; __PTRDIFF_TYPE__ o = r->mem - d->cur->mem;
         if (!ry) { if (id[0] != b[0]) { id[0] = b[0]; later(d, 0, d->dy, o); } }
-        else if (id[0] == b[0]) { addluma(d, d->dy, st); newid(d, id); } else { cp16(d->w, 16, d->dy + o, st, 16); addluma(d, d->w, 16); cp16(d->dy, st, d->w, 16, 16); newid(d, id); }
+        else if (id[0] == b[0]) { if (addluma(d, d->dy, st)) newid(d, id); }              /* a residual that adds nothing leaves the block what it was: no new number, so nobody copies or compares it */
+        else { cp16(d->dy, st, d->dy + o, st, 16); if (addluma(d, d->dy, st)) newid(d, id); else id[0] = b[0]; }
 #define PLANE(r_, k, p) if (!r_) { if (id[1 + k] != b[1 + k]) { id[1 + k] = b[1 + k]; later(d, 1 + k, p, o); } } \
         else if (id[1 + k] == b[1 + k]) { if (addchroma(d, k, p, cst)) newid(d, id + 1 + k); } \
         else { u8 *w = d->w + 256 + 8 * k; id[1 + k] = b[1 + k]; cp8(w, 16, p + o, cst, 8); if (addchroma(d, k, w, 16)) newid(d, id + 1 + k); cp8(p, cst, w, 16, 8); }
