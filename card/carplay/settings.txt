@@ -19,6 +19,7 @@ DMATEST 0
 SEND auto
 DECODER fast
 DEPTH 16
+COPY full
 NIGHT phone
 ENTRY install
 WIRELESS 0
