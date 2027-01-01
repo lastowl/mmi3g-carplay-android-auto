@@ -408,8 +408,9 @@ if [ -f "$SD/mfi/identity.pk8" ] && [ -f "$SD/mfi/certificate.p7b" ]; then
 fi
 [ -s "$ID/identity.pk8" ] && [ -s "$ID/certificate.p7b" ] || { st "identity=missing"; beep done 3; exit 71; }
 
-if [ ! -e /dev/random ]; then "$RAM/random" -p -t > /dev/null 2>&1 & RNG=$!; sleep 2; fi
-[ -e /dev/random ] && st "random=ok" || st "random=missing"
+if [ ! -e /dev/random ]; then "$RAM/random" > "$RAM/random.txt" 2>&1 & RNG=$!; i=0; while [ ! -e /dev/random ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done; fi
+rw=""; [ -s "$RAM/random.txt" ] && read rw < "$RAM/random.txt"   # how much noise was counted, never the numbers
+[ -e /dev/random ] && st "random=ok $rw" || st "random=missing $rw"
 MANAGER=$(find_pid '/usr/bin/layermanagerV2 ')
 [ -n "$MANAGER" ] || MANAGER=0
 "$RAM/mmi-carplay-live" --check-platform > "$DIR/check.txt" 2>&1
@@ -710,7 +711,7 @@ WSTOP=0; WDONE=0; WTOLD=0
 [ -f /dev/shmem/smartphone-start.txt ] && while read sl; do st "this_start $sl"; done < /dev/shmem/smartphone-start.txt
 LOOK=$((1-INSTALLED)); WLOOK=0; cp "$SRC/wireless/wireless.sh" "$RAM/wireless.sh" && . "$RAM/wireless.sh" || { WIRELESS=0; LOOK=0; AIR=0; }
 # wireless CarPlay itself; without its file everything works as before
-AIRON=0; AIRLIB="@AIRLIB@"; cp "$SRC/wireless/air.sh" "$RAM/air.sh" && . "$RAM/air.sh" || { AIR=0; air_round() { :; }; air_here() { return 1; }; air_stop() { :; }; air_done() { :; }; }
+AIRON=0; AIRLIB="2455809370 1447656"; cp "$SRC/wireless/air.sh" "$RAM/air.sh" && . "$RAM/air.sh" || { AIR=0; air_round() { :; }; air_here() { return 1; }; air_stop() { :; }; air_done() { :; }; }
 watch_on
 st "phase=ready menu_twice_watch=$WATCH"
 [ $INSTALLED = 1 ] && { [ -f "$SRC/ok" ] || echo 1 > "$SRC/ok"; rm -f "$SD/trying"; }

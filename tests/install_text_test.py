@@ -2,9 +2,10 @@
 import subprocess,os,tempfile
 t=open(__import__('os').path.dirname(__import__('os').path.abspath(__file__))+'/../card/carplay/car-mode.sh').read()
 new=open(__import__('os').path.dirname(__import__('os').path.abspath(__file__))+'/../card/carplay/version.txt').read().strip()
-cases=[(None,1,0),(None,0,0),('0.5',1,0),('0.5',0,0),(new,1,1),(new,1,0),(new,0,0),('remove',1,0)]
+cases=[(None,1,0),(None,0,0),('0.5',1,0),('0.5',0,0),(new,1,1),(new,1,0),(new,0,0),('remove',1,0),('nocert',1,0)]
 for old,ok,have in cases:
-    mode='install'
+    mode='install'; nocert='0'
+    if old=='nocert': old,nocert=None,'1'
     if old=='remove': mode,old='remove','0.5'
     d=tempfile.mkdtemp();s=d+'/sd';os.makedirs(s+'/carplay/entry')
     open(s+'/carplay/version.txt','w').write(new+'\n');open(s+'/carplay/entry/menu-entry.sh','w').write('exit 0\n')
@@ -23,5 +24,6 @@ exit 0
       assert a in x,a; x=x.replace(a,b)
     x=x.replace('sleep 15','sleep 0.3').replace('sleep 20','sleep 0.3').replace('> $W/notice.txt 2>&1','> /dev/null')
     open(d+'/m.sh','w').write(x)
-    r=subprocess.run(['ksh',d+'/m.sh',s,mode],capture_output=True,text=True)
+    r=subprocess.run(['ksh',d+'/m.sh',s,mode],capture_output=True,text=True,env=dict(os.environ,NOCERT=nocert))
+    assert nocert=='0' or 'certificates are missing' in r.stderr and 'is installed' not in r.stderr
     print('--- in car:',old,'|',mode,'ok' if ok else 'fails','| same files' if have else '');print(r.stderr.strip())

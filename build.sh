@@ -6,4 +6,5 @@ run() { docker run --rm --network none -e SWFLAGS="$SWFLAGS" -e FFLIB=${FFLIB:-/
 [ -f build/sound_codec.o ] || run -v ${SOUND:-mmi-sound}:/o ${IMAGE:-mmi-ff-build} bash /w/docker/build-sound.sh || exit 1
 run --tmpfs /o:size=200m ${IMAGE:-mmi-ff-build} bash /w/docker/build-inside.sh
 run --tmpfs /o:size=50m ${IMAGE:-mmi-ff-build} bash /w/docker/build-tools.sh
+[ -f build/libmmi-tlscrypto.so ] || run -v ${SSLVOL:-mmi-openssl}:/o ${IMAGE:-mmi-ff-build} bash /w/docker/build-openssl.sh || exit 1
 cksum build/mmi-carplay-live

@@ -39,11 +39,22 @@ Reports from other cars are very welcome, also when it does not work. Please use
 
 **Never post** the folders `mfi`, `android`, `trust` or `link`, a whole card, or files from your MMI.
 
-## What is not included
-- **No Apple accessory certificate (MFi).** The iPhone asks for one, so CarPlay does not start without it. You have to add your own as `identity.pk8` and `certificate.p7b`. We do not ship or link to anyone else's: it is another company's private key. Without it you can still test Android Auto: `tools/make-card.py` then writes placeholder files, because the card's scripts want both files to exist.
-- **No Android Auto head unit certificate.** Android Auto needs its own, `cert.pem` and `key.pem`.
-- **No files from Audi, and none of QNX's own programs or libraries.** The menu entry and the Bluetooth part are made by patching the files of your own unit.
-- **No ready-made SD card.** The release has our compiled programs, but a card also needs the files above. `docs/BUILDING.md` lists them, and `tools/make-card.py` puts the card together.
+## What you have to add
+Only certificates. Nothing has to be copied from your MMI: what has to be made from Audi's own files (the menu entry, and two Bluetooth files for wireless) is made by the card itself in the car, from the files of that MMI. Those files are only read.
+
+| For | Files | Folder on the card |
+|---|---|---|
+| CarPlay | your own Apple accessory certificate (MFi): `identity.pk8` and `certificate.p7b` | `mfi` |
+| Android Auto | an Android Auto head unit certificate: `cert.pem` and `key.pem` | `android` |
+
+One pair is enough; then only that kind of phone works. We do not ship or link to anyone else's certificates: they hold another company's private key.
+
+## Installing
+1. Copy the card folder to an empty FAT32 SD card and add your certificates.
+2. Choose in `MODE.txt`: `run` tries it without installing anything, `install` installs or updates, `remove` takes it out again.
+3. Switch the MMI on, wait until its menus are up, and put the card in. Follow the messages on the screen.
+
+On firmware `HN+R_EU_AU_K0942_4` you get everything. On another MMI 3G+ version the card leaves out the menu entry and wireless, because they only fit that version. That has not been tried in a car yet.
 
 ## Where things are
 | Folder | What |

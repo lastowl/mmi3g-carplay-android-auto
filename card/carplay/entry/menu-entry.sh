@@ -5,6 +5,7 @@
 R=${CARROOT:-}
 D=$R/mnt/efs-system/lsd; P=$D/images/HMIMediaD4/28981.png; HB=$R/HBpersistence; B=$HB/lsd.sh.audi; TRY=$HB/smartphone-trying
 JXE=$R/lsd/lsd.jxe; [ -f $JXE ] || JXE=$R/mnt/ifs-root/lsd/lsd.jxe; TRAIN=$R/dev/shmem/sw_trainname.txt
+OLDICON="3113143248 458"   # the icon of our versions before 0.9.1
 LINE='MODULAR=no; if \[ -f /lsd/smartphone.sh \]; then \. /lsd/smartphone.sh; fi'
 sum() { [ -f "$1" ] || { echo none; return; }; cksum < "$1" | while read a b c; do echo "$a $b"; done; }
 say() { echo "menu_entry=$1"; }
@@ -37,7 +38,7 @@ row_fits() {
   [ -f $TRAIN ] && [ "$(cat $TRAIN)" = "HN+R_EU_AU_K0942_4" ] && return 0
   [ "$(sum $JXE)" = "518341705 28149423" ]
 }
-row_away() { rm -f $D/smartphone.jar $D/smartphone.jar.new $P.new; same $P "$F/28981.png" && rm -f $P; :; }
+row_away() { rm -f $D/smartphone.jar $D/smartphone.jar.new $P.new; { same $P "$F/28981.png" || [ "$(sum $P)" = "$OLDICON" ]; } && rm -f $P; :; }
 files_away() { row_away; rm -f $D/smartphone.sh $D/smartphone-card.sh $D/smartphone.sh.new $D/smartphone-card.sh.new $D/lsd.sh.new $TRY; }
 F=$2; L=$3; now=$(state); say "found_$now"
 case $1 in
@@ -48,10 +49,10 @@ check)   # is all of it there already? With a row only where one belongs
   say "check bad=$f"; exit $f;;
 install)
   [ "$now" = unknown ] && { say refused_start_script_not_understood; exit 1; }
-  for f in smartphone.sh smartphone-card.sh smartphone.jar 28981.png; do [ -s "$F/$f" ] || { say "refused_missing_$f"; exit 1; }; done
-  row=no; row_fits && row=yes
+  for f in smartphone.sh smartphone-card.sh; do [ -s "$F/$f" ] || { say "refused_missing_$f"; exit 1; }; done
+  row=no; row_fits && [ -s "$F/smartphone.jar" ] && [ -s "$F/28981.png" ] && row=yes
   # an icon of that name that is not ours belongs to somebody else
-  [ $row = yes ] && [ -f $P ] && { same $P "$F/28981.png" || { say row_left_out_icon_in_use; row=no; }; }
+  [ $row = yes ] && [ -f $P ] && { same $P "$F/28981.png" || [ "$(sum $P)" = "$OLDICON" ] || { say row_left_out_icon_in_use; row=no; }; }
   if [ "$now" = audi ]; then
     cp $D/lsd.sh "$L/lsd.sh.audi" && same $D/lsd.sh "$L/lsd.sh.audi" || { say refused_no_copy_on_card; exit 1; }
     put $D/lsd.sh $B 644 || { say refused_no_copy_on_mmi; exit 1; }

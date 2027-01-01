@@ -28,6 +28,10 @@ CARTEXT=$W/text.txt; export CARTEXT CARDOING CARFROM
 CARDOING="Copying the logs to the SD card."; CARFROM=; { echo "$CARDOING"; echo "Please wait and leave the SD card in."; } | text; show
 ksh /fs/tmpfs/car.sh logs "$S" > $W/logs.txt 2>&1; l=$?; cat $W/logs.txt; at "logs_done rc=$l"
 if grep no_logs $W/logs.txt > /dev/null; then LOGS="There were no logs in the car yet."; elif [ $l = 0 ]; then LOGS="The logs are on the SD card."; else LOGS="Not all logs could be copied."; fi
+# no certificate at all: nothing would work, so nothing is installed
+if [ $2 = install ] && [ "$NOCERT" = 1 ]; then
+    echo "mode=refused_no_certificates"; { echo "The certificates are missing on this SD card."; echo "CarPlay: two files in the folder mfi."; echo "Android Auto: two files in the folder android."; echo "Nothing was changed."; } | text; tell; rm -R -f $W; exit 74
+fi
 mkdir $W/entry && cp "$S"/carplay/entry/* $W/entry/ || exit 70
 STEPS() { echo "1. Take the SD card out."; echo "2. Restart the MMI: MENU, knob and top right button."; }
 HAVE=0

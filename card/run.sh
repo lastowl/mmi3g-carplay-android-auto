@@ -12,7 +12,11 @@ if [ "$1" != $HOME_SD ]; then
     echo "mode=$CARMODE" >> "$1/car-mode.txt"
     # what the car's position service publishes: read only, at the lowest priority, next to everything else
     [ -f "$1/carplay/gps.sh" ] && cp "$1/carplay/gps.sh" /fs/tmpfs/gps.sh && { ( cd /; exec nice -n5 ksh /fs/tmpfs/gps.sh "$1" ) > /dev/null 2>&1 & }
-    # 3. the installed version, if it runs, makes room
+    # 3. what is made from this MMI's own files, the first time the card is in
+    if [ $CARMODE != remove ] && [ -f "$1/carplay/prepare.sh" ]; then
+        cp "$1/carplay/prepare.sh" /fs/tmpfs/prepare.sh; ksh /fs/tmpfs/prepare.sh "$1" >> "$1/car-mode.txt" 2>&1 || export NOCERT=1; rm -f /fs/tmpfs/prepare.sh
+    fi
+    # 4. the installed version, if it runs, makes room
     : > /dev/shmem/smartphone-leave
 fi
 export CARMODE

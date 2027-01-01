@@ -151,6 +151,6 @@ public class Patch {
               for(int q=0;q<4;q++){ add.add(new InsnNode(Opcodes.DUP)); add.add(new IntInsnNode(Opcodes.BIPUSH,16+q)); add.add(new IntInsnNode(Opcodes.SIPUSH,v[q])); add.add(new InsnNode(Opcodes.IASTORE)); }
               ((MethodNode)mo).instructions.insertBefore(last,add); h++; break; }
       } }
-    if(h<1) throw new Error("no icon list"); ClassWriter w=new ClassWriter(0); n.accept(w);
+    if(h<1) throw new Error("no icon list"); ClassWriter w=new ClassWriter(r,0); n.accept(w);
     File f=new File(out,c+".class"); f.getParentFile().mkdirs(); FileOutputStream x=new FileOutputStream(f); x.write(w.toByteArray()); x.close(); System.out.println("patched icon lists "+h);
 } }
