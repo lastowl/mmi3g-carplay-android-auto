@@ -101,6 +101,7 @@ say_settings
 if [ "$MENU" = 1 ] && [ ! -f /dev/shmem/mmi-desk ]; then MENU=0; st "menu=not_in_the_car"; fi
 RAM=/fs/tmpfs/carplay
 REQ=/dev/shmem/smartphone-open       # the menu row was pressed
+READY=/dev/shmem/smartphone-ready
 NOPHONE=/dev/shmem/smartphone-nophone
 REQB=/dev/shmem/carplay-buttons       # MENU twice
 asked() { [ -f "$REQ" ] || [ -f "$REQB" ] || [ -f "$RAM/link/again" ]; }
@@ -389,7 +390,7 @@ cleanup() {
     result
     [ -n "$RNG" ] && kill -TERM $RNG 2>/dev/null
     [ -n "$WATCH" ] && kill -TERM $WATCH 2>/dev/null
-    rm -f "$REQ" "$REQB" $NOPHONE
+    rm -f "$REQ" "$REQB" $NOPHONE $READY
     rm -R -f "$RAM"
 }
 trap cleanup EXIT
@@ -410,7 +411,11 @@ if [ -f "$SD/mfi/identity.pk8" ] && [ -f "$SD/mfi/certificate.p7b" ]; then
 fi
 [ -s "$ID/identity.pk8" ] && [ -s "$ID/certificate.p7b" ] || { st "identity=missing"; beep done 3; exit 71; }
 
-if [ ! -e /dev/random ]; then "$RAM/random" > "$RAM/random.txt" 2>&1 & RNG=$!; i=0; while [ ! -e /dev/random ] && [ $i -lt 15 ]; do sleep 1; i=$((i+1)); done; fi
+rand_up() { i=0; while [ ! -e /dev/random ] && [ $i -lt 15 ] && kill -0 $RNG 2>/dev/null; do sleep 1; i=$((i+1)); done; [ -e /dev/random ]; }
+if [ ! -e /dev/random ]; then "$RAM/random" > "$RAM/random.txt" 2>&1 & RNG=$!; rand_up
+    # QNX's own program, only when the owner has put it on the card: ours found too little noise
+    [ -e /dev/random ] || [ ! -s "$SRC/random-qnx" ] || { kill -TERM $RNG 2>/dev/null; cp "$SRC/random-qnx" "$RAM/random-qnx" && chmod 700 "$RAM/random-qnx" && { "$RAM/random-qnx" -p -t > /dev/null 2>&1 & RNG=$!; rand_up && st "random=qnx_program"; }; }
+fi
 rw=""; [ -s "$RAM/random.txt" ] && read rw < "$RAM/random.txt"   # how much noise was counted, never the numbers
 [ -e /dev/random ] && st "random=ok $rw" || st "random=missing $rw"
 MANAGER=$(find_pid '/usr/bin/layermanagerV2 ')
@@ -468,10 +473,10 @@ PHONE=iphone
 phone_here() {
     rm -f "$RAM/usb.txt"
     # its answer goes to a file of its own at the end, so a phone that is there is known within a fraction of a second
-    rm -f "$RAM/usb.end"; ( "$RAM/usbwatch" "$1" 0 > "$RAM/usb.txt" 2>&1; echo $? > "$RAM/usb.end" ) & w=$!
+    rm -f "$RAM/usb.end"; rm -f "$RAM/usb.pid"; ( "$RAM/usbwatch" "$1" 0 > "$RAM/usb.txt" 2>&1 & echo $! > "$RAM/usb.pid"; wait $!; echo $? > "$RAM/usb.end" ) & w=$!
     i=0
-    while [ "$i" -lt $(($1+3)) ]; do "$RAM/snooze" 1000 "$RAM/usb.end" && break; [ "$2" = ask ] && [ "$i" -ge 1 ] && { asked || [ -s "$AIRD/iphone" ] || [ -s "$AIRD/android" ]; } && break; i=$((i+1)); done
-    [ -s "$RAM/usb.end" ] || { wu=$(find_pid 'carplay/usbwatch '); [ -n "$wu" ] && kill -9 $wu 2> /dev/null; }
+    while [ "$i" -lt $((($1+3)*4)) ]; do "$RAM/snooze" 250 "$RAM/usb.end" && break; [ "$2" = ask ] && [ "$i" -ge 3 ] && { asked || [ -s "$AIRD/iphone" ] || [ -s "$AIRD/android" ]; } && break; i=$((i+1)); done
+    [ -s "$RAM/usb.end" ] || { wu=""; [ -s "$RAM/usb.pid" ] && read wu < "$RAM/usb.pid"; [ -n "$wu" ] && kill -9 $wu 2> /dev/null; }
     kill -9 $w 2>/dev/null
     PHONE=iphone; grep APPLE "$RAM/usb.txt" > /dev/null && return 0
     [ -s "$SD/android/cert.pem" ] && [ -s "$SD/android/key.pem" ] && grep ANDROID "$RAM/usb.txt" > /dev/null || return 1
@@ -716,6 +721,7 @@ LOOK=$((1-INSTALLED)); WLOOK=0; cp "$SRC/wireless/wireless.sh" "$RAM/wireless.sh
 AIRON=0; AIRLIB="2455809370 1447656"; cp "$SRC/wireless/air.sh" "$RAM/air.sh" && . "$RAM/air.sh" || { AIR=0; air_round() { :; }; air_here() { return 1; }; air_stop() { :; }; air_done() { :; }; }
 watch_on
 st "phase=ready menu_twice_watch=$WATCH"
+: > $READY      # the row in the menus is no longer grey
 [ $INSTALLED = 1 ] && { [ -f "$SRC/ok" ] || echo 1 > "$SRC/ok"; rm -f "$SD/trying"; }
 beep plug 4
 ready=1

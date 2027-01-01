@@ -14,13 +14,14 @@ def run(name, fits=True, air=True, mfi=True, android=True, twice=False, stale=Fa
     for on, sub, fs in ((mfi, "mfi", ("identity.pk8", "certificate.p7b")), (android, "android", ("cert.pem", "key.pem"))):
         if on: os.makedirs(f"{s}/{sub}"); [open(f"{s}/{sub}/{f}", "w").write("own " + f) for f in fs]
     t = T
-    for a, b in (("3398471892 239201", ck(J)), ("2455809370 1447656", ck(L)), ("4061018012 35337", ck(C)), ("/fs/tmpfs/prepare", d + "/p")): assert a in t, a; t = t.replace(a, b)
+    for a, b in (("158676364 239874", ck(J)), ("2455809370 1447656", ck(L)), ("4061018012 35337", ck(C)), ("/fs/tmpfs/prepare", d + "/p")): assert a in t, a; t = t.replace(a, b)
     open(d + "/p.sh", "w").write(t)
     for _ in range(2 if twice else 1): r = subprocess.run(["ksh", d + "/p.sh", s], capture_output=True, text=True)
     rd = lambda f: open(f"{s}/{f}", "rb").read() if os.path.exists(f"{s}/{f}") else None
     own = all((rd("mfi/" + f) == b"own " + f.encode()) for f in ("identity.pk8", "certificate.p7b")) if mfi else True
-    ok = (rd("carplay/entry/smartphone.jar") == (J if fits else None) and rd("carplay/wireless/libbssservice.so") == (L if air else None) and rd("carplay/wireless/pss.cfg") == (C if air else None)
+    ok = (rd("carplay/entry/smartphone.jar") == (J if fits else None) and rd("carplay/wireless/libbssservice.so") == (L if air else None) and rd("carplay/wireless/libbssservice.cfg") == (C if air else None)
           and own and (r.returncode == 0) == (mfi or android) and (mfi or not android or b"placeholder" in rd("mfi/identity.pk8")) and (mfi or android or rd("mfi/identity.pk8") is None)
+          and not [f for _, _, fs in os.walk(s + "/carplay") for f in fs if "." in f and f not in ("menu.patch",) and len(f.split(".")[0]) <= 8 and len(f.split(".")[-1]) <= 3]   # the MMI would write it in capitals
           and open(n).read().count("menu") == 1 and not os.path.exists(d + "/p") and not [f for _, _, fs in os.walk(s) for f in fs if f.endswith(".new")] and not r.stderr)
     print("ok  " if ok else "FAIL", name); bad |= not ok
     if not ok: print(r.returncode, r.stdout, r.stderr)

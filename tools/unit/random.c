@@ -21,10 +21,12 @@
 #define MOST_ROUNDS 600
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static uint8_t key[32]; static int bits,rounds,kinds_seen; static volatile uint8_t mem[65536]; static uint32_t at;
-static uint32_t work(void){struct timespec t;uint32_t a=(uint32_t)ClockCycles(),i;
+/* On SH, QNX keeps the count in the upper half of ClockCycles(); the lower half is always 0 */
+static uint32_t now(void){uint64_t c=ClockCycles();return (uint32_t)(c>>32)+(uint32_t)c;}
+static uint32_t work(void){struct timespec t;uint32_t a=now(),i;
  for(i=0;i<24;i++){at=at*1103515245u+12345u+(uint32_t)mem[at>>16];mem[at>>16]^=(uint8_t)(at>>7);}
  clock_gettime(CLOCK_REALTIME,&t);if((at&63)==0)SchedYield();
- return (uint32_t)ClockCycles()-a+((uint32_t)t.tv_nsec<<20);}
+ return now()-a+((uint32_t)t.tv_nsec<<20);}
 /* bits in 256 timings by the most common one: 256*log2(256/most), rounded down */
 static int worth(const uint32_t *v,int n){int i,j,k,most=0,x=0;for(i=0;i<n;i++){for(k=0,j=0;j<n;j++)k+=v[j]==v[i];if(k>most)most=k;}
  for(k=most;k*2<=n;k*=2)x+=n;              /* whole powers of two */

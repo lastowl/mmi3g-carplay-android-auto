@@ -19,6 +19,9 @@ public class Entry implements Runnable {
 	static final int LIST = 21413;      // the Jukebox row's list; ours is its second row
 	static final int DASH = 20641;      // the same list for the dash
 	static final String NO_PHONE = "/dev/shmem/smartphone-nophone"; // the card: our source was chosen, and no phone is there
+	static final String READY = "/dev/shmem/smartphone-ready";   // the card: our program runs and answers the row
+	static boolean sawReady, isReady;    // the row is grey until then
+	static final long startedAt = System.currentTimeMillis();
 	static int dashBad;
 	private static final Directions directions = new Directions();
 	static final String GONE = "/dev/shmem/smartphone-gone";     // the card: the phone is gone, or the program
@@ -65,8 +68,16 @@ public class Entry implements Runnable {
 		}
 	}
 
+	/** An older version in the car never says that it is ready: then the row can be used after three minutes, as before. */
+	static boolean ready() {
+		if (new File(READY).exists())
+			return sawReady = true;
+		long up = System.currentTimeMillis() - startedAt;
+		return !sawReady && (up > 180000L || up < 0L);   // below 0: the clock was set meanwhile
+	}
+
 	static void row(ListModelApp m, int label, int icon, int sign) {
-		int[] v = { label, 0, sign, 2, 2, 1, icon, 0, 0 };
+		int[] v = { label, 0, sign, 2, 2, 0, icon, 0, 0 };
 		ListCell[] c = new ListCell[v.length];
 		for (int i = 0; i < v.length; i++)
 			c[i] = new IntegerListCell(v[i]);
@@ -96,6 +107,11 @@ public class Entry implements Runnable {
 			try {
 				Thread.sleep(700L);
 				Online.check();
+				boolean r = ready();
+				if (r != isReady) {
+					note("ready " + r + " " + media.available(r));
+					isReady = r;
+				}
 				if (gone.delete()) {
 					later = 0;
 					note("gone " + media.gone());
@@ -169,6 +185,8 @@ public class Entry implements Runnable {
 			other("list " + model + " " + row);
 			return false;
 		}
+		if (!ready())                       // grey: nobody would answer
+			return true;
 		try {
 			new FileOutputStream(REQUEST).close();
 		} catch (Throwable t) {

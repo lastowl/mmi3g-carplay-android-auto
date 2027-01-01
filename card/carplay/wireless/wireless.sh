@@ -41,7 +41,7 @@ w_look() {
 }
 w_run() {
     W=$RAM/w; WRES="could not start"; mkdir "$W" "$W/lib" || return 1
-    for wf in btcar wlink pss.cfg; do cp "$SRC/wireless/$wf" "$W/$wf" || return 1; done
+    for wf in btcar wlink; do cp "$SRC/wireless/$wf" "$W/$wf" || return 1; done; cp "$SRC/wireless/libbssservice.cfg" "$W/pss.cfg" || return 1
     cp "$SRC/wireless/libbssservice.so" "$W/lib/" && chmod 700 "$W/btcar" "$W/wlink" "$W/lib/libbssservice.so" || return 1
     [ "$(sum "$W/lib/libbssservice.so")" = "485982441 1447656" ] && [ "$(sum "$W/pss.cfg")" = "4061018012 35337" ] || { st wireless=damaged_copy; return 1; }
     [ "$(sum /usr/lib/libbssservice.so)" = "2508341686 1447656" ] && [ "$(sum /usr/data/pss.cfg)" = "3333261186 35176" ] || { st wireless=other_software; WRES="other Bluetooth software in this car"; return 1; }

@@ -226,6 +226,21 @@ public class SmartphoneAccess {
 		return done;
 	}
 
+	/** Our row in the media list and in the dash's: grey or not (cell 5). */
+	public String available(boolean yes) {
+		int n = 0;
+		int[] ids = { 21413, ROWS };
+		for (int i = 0; i < ids.length; i++) {
+			ListModelApp m = c.getListModel(ids[i]);
+			if (m.getLength() > 1) {
+				m.setCell(1, 5, new de.audi.atip.hmi.model.IntegerListCell(yes ? 1 : 0));
+				n++;
+			}
+		}
+		c.flushSourceListGroup();
+		return "rows=" + n;
+	}
+
 	/** The RADIO button while the Radio screen is still the one behind CarPlay: Audi would change the band.
 	 * The person wants the radio back, so do that. */
 	public void radioBack() {

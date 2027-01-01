@@ -29,7 +29,7 @@ air_start() {
     [ "$AIR" = 1 ] && [ "$AIRON" = 0 ] || return 1
     W=$RAM/w; rm -R -f "$W"; mkdir "$W" "$W/lib" || { air_say no_memory; return 1; }
     [ -d "$AIRD" ] || mkdir -m 700 "$AIRD" || { air_say no_memory; return 1; }
-    for af in btcar pss.cfg; do cp "$SRC/wireless/$af" "$W/$af" || { air_say files_missing; return 1; }; done
+    cp "$SRC/wireless/btcar" "$W/btcar" && cp "$SRC/wireless/libbssservice.cfg" "$W/pss.cfg" || { air_say files_missing; return 1; }
     cp "$SRC/wireless/libbssservice.so" "$W/lib/" && chmod 700 "$W/btcar" "$W/lib/libbssservice.so" || { air_say files_missing; return 1; }
     { [ "$(sum "$W/lib/libbssservice.so")" = "$AIRLIB" ] && [ "$(sum "$W/pss.cfg")" = "4061018012 35337" ]; } || { air_say damaged_copy; return 1; }
     { [ "$(sum /usr/lib/libbssservice.so)" = "2508341686 1447656" ] && [ "$(sum /usr/data/pss.cfg)" = "3333261186 35176" ]; } || { air_say other_bluetooth_software; AIRBAD=1; return 1; }
