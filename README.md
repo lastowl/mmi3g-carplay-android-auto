@@ -2,7 +2,7 @@
 
 CarPlay and Android Auto on a stock MMI 3G+ (HN+), by cable through the car's own AMI socket or wireless through the car's own Bluetooth and Wi-Fi. No hardware changes.
 
-**Version 0.9.** Made and tested in one car: a 2014 Audi A6 (C7) with MMI touchpad, firmware `HN+R_EU_AU_K0942_4`, 800x480, Bose. Test only while parked, and at your own risk.
+**Version 0.9.3.** Made and tested in one car: a 2014 Audi A6 (C7) with MMI touchpad, firmware `HN+R_EU_AU_K0942_4`, 800x480, Bose. Test only while parked, and at your own risk.
 
 ## What works
 
@@ -10,7 +10,7 @@ CarPlay and Android Auto on a stock MMI 3G+ (HN+), by cable through the car's ow
 |---|---|---|
 | CarPlay by cable: picture, music, Siri | yes | |
 | Android Auto by cable: picture, sound, voice assistant | yes | |
-| **Wireless CarPlay** (new) | yes, one car and one short session: picture, music, knob | Siri; connecting again after a session |
+| **Wireless CarPlay** (new) | yes, one car and a few short sessions: picture, music, knob | Siri; connecting again after a session |
 | **Wireless Android Auto** (new) | not tried yet | picture, music, knob and connecting again with a real phone, with a Mac as the car |
 | Own entry in the MMI and dash source lists; opens when the phone connects | yes | |
 | Knob and BACK control the phone; the other buttons switch the MMI as usual | yes | |
@@ -20,13 +20,15 @@ CarPlay and Android Auto on a stock MMI 3G+ (HN+), by cable through the car's ow
 Also new since 0.6, each with its own setting and off by default: the car's GPS for the phone, the phone's directions in the dash, and the phone's internet for the MMI.
 
 ## Wireless
-Off by default. It needs version 0.9 **installed** (not only run from the card), firmware `HN+R_EU_AU_K0942_4`, and the MMI's own Wi-Fi switched on with a password. Then: **More settings**, **Connect phones without the cable**. See `docs/WIRELESS.md`.
+Off by default. It needs version 0.9 or newer **installed** (not only run from the card), firmware `HN+R_EU_AU_K0942_4`, and the MMI's own Wi-Fi switched on with a password. Then: **More settings**, **Connect phones without the cable**. See `docs/WIRELESS.md`.
 
 While wireless is on, the MMI runs a changed copy of its own Bluetooth program from memory. Audi's files are not touched, and a restart with the setting off brings the original back.
 
 ## Known problems
 - Wireless CarPlay draws fewer pictures a second than the cable (about 16 against 24 in our car).
-- The first try by cable sometimes fails; it tries again by itself.
+- With the phone already plugged in when the MMI starts, the first try by cable often fails; it tries again by itself.
+- If the phone drops off the cable while CarPlay is starting, pictures can be drawn more slowly until the MMI is restarted. Fixed in the next version.
+- While our settings page is open, wireless waits until you leave it or it closes after a minute.
 - Not tested: calls and Bluetooth music while wireless is on, long drives, and any car or firmware other than the one above.
 - Google Maps and Google Earth in the MMI stay blocked; the phone's internet does not bring them back.
 

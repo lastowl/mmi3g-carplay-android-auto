@@ -18,7 +18,7 @@ body:
     validations: {required: true}
   - type: input
     id: version
-    attributes: {label: Version of this project, placeholder: "0.9"}
+    attributes: {label: Version of this project, placeholder: "0.9.3"}
     validations: {required: true}
   - type: dropdown
     id: mode
