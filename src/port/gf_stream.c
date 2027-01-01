@@ -289,10 +289,9 @@ struct area{unsigned x0,x1,y0,y1;};
 /* Only what changed is also enough for the chip's copy from the master to the screen. There are two screen buffers that take turns, so
  * each remembers, per 16x16 block of the master, what was sent to the master since that buffer was last drawn.
  * MMI_COPY: full (default) = always all of it; parts = only these; check = parts, and every pixel compared with a full copy (slow).
- * With parts the first copies are compared as well, near their edges: a chip that smooths might draw edges otherwise than in a full copy.
- * One difference, and it is full copies from then on. All of it again after ten seconds, in case something else drew there. */
-#define COPY_CHECKS 3
-static unsigned char owed[2][50*30];static int copy_way=-1,copy_ok[2],copy_vol[2],copy_checked;static uint64_t copy_full[2];
+ * With parts the first copies are compared as well, every eighth line: the real driver might treat edges or the clip otherwise than the
+ * emulator's. One difference, or parts that take as long as full copies, and it is full copies from then on. All of it again after ten seconds, in case something else drew there. */
+static unsigned char owed[2][50*30];static int copy_way=-1,copy_ok[2],copy_vol[2],copy_seen[2],copy_after[2];static uint64_t copy_full[2],copy_ns[2];static unsigned copy_n[2];static void *copy_old[2];
 static unsigned copies_part,copies_full,copy_rects;static unsigned long long copy_px;static void *ref_sf,*ref_ctx;
 static int (*copy_clip)(void *,int,int,int,int);static void (*copy_unclip)(void *);
 static void copy_mark(unsigned w,unsigned h,unsigned x,unsigned y,unsigned cols,unsigned rows){
@@ -301,7 +300,19 @@ static void copy_mark(unsigned w,unsigned h,unsigned x,unsigned y,unsigned cols,
  if(x1>W)x1=W;if(y1>H)y1=H;
  for(y/=16;y<y1;y++)for(i=x/16;i<x1;i++)owed[0][y*W+i]=owed[1][y*W+i]=1;
 }
-/* owed blocks of one buffer as few rectangles; 0: too many, so copy everything */
+/* the two rectangles that grow least when they become one */
+static unsigned copy_join(struct area *a,unsigned n){
+ unsigned i,j,bi=0,bj=1,best=~0u;struct area u;
+#define SIZE_OF(q) (((q).x1-(q).x0)*((q).y1-(q).y0))
+ for(i=0;i<n;i++)for(j=i+1;j<n;j++){
+  int d;u.x0=a[i].x0<a[j].x0?a[i].x0:a[j].x0;u.x1=a[i].x1>a[j].x1?a[i].x1:a[j].x1;u.y0=a[i].y0<a[j].y0?a[i].y0:a[j].y0;u.y1=a[i].y1>a[j].y1?a[i].y1:a[j].y1;
+  d=(int)SIZE_OF(u)-(int)SIZE_OF(a[i])-(int)SIZE_OF(a[j]);if(d<0)d=0;
+  if((unsigned)d<best){best=(unsigned)d;bi=i;bj=j;}
+ }
+ if(a[bj].x0<a[bi].x0)a[bi].x0=a[bj].x0;if(a[bj].x1>a[bi].x1)a[bi].x1=a[bj].x1;if(a[bj].y0<a[bi].y0)a[bi].y0=a[bj].y0;if(a[bj].y1>a[bi].y1)a[bi].y1=a[bj].y1;
+ a[bj]=a[n-1];return n-1;
+}
+/* owed blocks of one buffer as at most `most` rectangles (room for three times as many); 0: so much that everything is copied */
 static unsigned copy_list(const unsigned char *o,unsigned W,unsigned H,struct area *a,unsigned most){
  unsigned x,y,n=0,k,sum=0;
  for(y=0;y<H;y++)for(x=0;x<W;){
@@ -316,10 +327,11 @@ static unsigned copy_list(const unsigned char *o,unsigned W,unsigned H,struct ar
    if((m-l)*(d+1)<=(a[k].x1-a[k].x0)*d+(x1-x0)+6){a[k].x0=l;a[k].x1=m;a[k].y1=y+1;break;}
   }
   if(k<n)continue;
-  if(n==most)return 0;
+  if(n==3*most)n=copy_join(a,n);
   a[n].x0=x0;a[n].x1=x1;a[n].y0=y;a[n++].y1=y+1;
  }
- for(k=0;k<n;k++)sum+=(a[k].x1-a[k].x0)*(a[k].y1-a[k].y0);
+ while(n>most)n=copy_join(a,n);
+ for(k=0;k<n;k++)sum+=SIZE_OF(a[k]);
  return sum*10>W*H*6?0:n;
 }
 /* blocks -> pixels that are whole steps of the enlarging (4 to 5, 9 to 10, 1 to 1), with one step more all around for a chip that smooths */
@@ -328,33 +340,61 @@ static void copy_grow(struct area *a,unsigned w,unsigned h){
  a->x0=a->x0*16/u;a->x0=a->x0?(a->x0-1)*u:0;a->y0=a->y0*16/u;a->y0=a->y0?(a->y0-1)*u:0;
  a->x1=((a->x1*16+u-1)/u+1)*u;if(a->x1>w)a->x1=w;a->y1=((a->y1*16+u-1)/u+1)*u;if(a->y1>h)a->y1=h;
 }
-/* this buffer against a full copy: everything, or only around one rectangle (screen pixels). 0 same, 1 differs, -1 cannot tell */
-static int copy_compare(int slot,unsigned w,unsigned h,const struct area *near_){
- union{uint32_t v[40];unsigned char b[160];}i,j;const volatile uint32_t *p,*q;unsigned x,y,x0=0,x1=800,y0=0,y1=480,bad=0,fx=0,fy=0;int rc;
+/* memory the processor can really read, as both the library and the memory manager say */
+static const volatile unsigned char *copy_memory(void *sf,unsigned *stride){
+ union{uint32_t v[40];unsigned char b[160];}i;off64_t a=0,z=0;size_t c;unsigned char *p;uint64_t pa;
+ memset(&i,0,sizeof i);if(g.surface_info(sf,i.b)!=i.b)return NULL;
+ memcpy(&p,&i.v[5],sizeof p);memcpy(&pa,&i.v[6],sizeof pa);*stride=i.v[4];
+ if(!p||p==(unsigned char*)-1||i.v[2]!=480||i.v[3]!=0x1420||*stride<3200||(uintptr_t)p&3)return NULL;
+ if((mem_offset64(p,NOFD,1,&a,&c)==-1&&errno!=EAGAIN)||(mem_offset64(p+*stride*480-1,NOFD,1,&z,&c)==-1&&errno!=EAGAIN)||(uint64_t)a!=pa||z-a!=(off64_t)*stride*480-1)return NULL;
+ return p;
+}
+/* this buffer against a full copy made elsewhere, every step-th line from first on. 0 same, 1 differs, -1 cannot tell */
+static int copy_compare(int slot,unsigned w,unsigned h,unsigned first,unsigned step){
+ const volatile unsigned char *a,*b;unsigned x,y,sa,sb,bad=0,fx=0,fy=0;int rc;
  if(!ref_sf&&(g.create(&ref_sf,g.dev,800,480,0x1420,NULL,0)||!ref_sf||g.context_create(&ref_ctx)||!ref_ctx||g.context_surface(ref_ctx,ref_sf)))return -1;
+ if(!(a=copy_memory(g.surface[slot],&sa))||!(b=copy_memory(ref_sf,&sb)))return -1;
  if(g.begin(ref_ctx))return -1;
  rc=g.scale(ref_ctx,g.src,NULL,0,0,(int)w-1,(int)h-1,0,0,799,479);if(!rc)rc=g.finish(ref_ctx);
  g.end(ref_ctx);if(rc)return -1;
- memset(&i,0,sizeof i);memset(&j,0,sizeof j);
- if(g.surface_info(g.surface[slot],i.b)!=i.b||g.surface_info(ref_sf,j.b)!=j.b||!i.v[5]||!j.v[5]||i.v[5]==~0u||j.v[5]==~0u||i.v[4]<3200||j.v[4]<3200)return -1;
- if(near_){x0=near_->x0*800/w;x1=near_->x1*800/w;y0=near_->y0*800/w;y1=near_->y1*800/w;x0=x0>4?x0-4:0;y0=y0>4?y0-4:0;x1=x1<796?x1+4:800;y1=y1<476?y1+4:480;}
- for(y=y0;y<y1;y++){
-  if(near_&&y>y0+12&&y+12<y1)continue;                /* the upper and the lower edge are enough, with the ends of left and right */
-  p=(const volatile uint32_t*)(uintptr_t)(i.v[5]+y*i.v[4]);q=(const volatile uint32_t*)(uintptr_t)(j.v[5]+y*j.v[4]);
-  for(x=x0;x<x1;x++)if((p[x]^q[x])&0xffffffu){if(!bad++){fx=x;fy=y;}}
+ for(y=first;y<480;y+=step){
+  const volatile uint32_t *p=(const volatile uint32_t*)(const volatile void*)(a+y*sa),*q=(const volatile uint32_t*)(const volatile void*)(b+y*sb);
+  for(x=0;x<800;x++)if((p[x]^q[x])&0xffffffu){if(!bad++){fx=x;fy=y;}}
  }
- if(bad)printf("copy_differs pixels=%u first=%u,%u input=%ux%u\n",bad,fx,fy,w,h);
+ if(bad)printf("copy_differs pixels=%u first=%u,%u lines=1/%u input=%ux%u\n",bad,fx,fy,step,w,h);
  return bad!=0;
 }
-static void copy_close(void){
+static void ref_close(void){
  if(ref_ctx&&g.context_free)g.context_free(ref_ctx);
  if(ref_sf&&g.surface_free)g.surface_free(ref_sf);
- if(copies_part)printf("copy_parts=%u full=%u rectangles=%u screen_pct=%u checked=%d\n",copies_part,copies_full,copy_rects,(unsigned)(copy_px*100/((unsigned long long)copies_part*800*480)),copy_checked);
- ref_sf=ref_ctx=NULL;copy_way=-1;copy_ok[0]=copy_ok[1]=copy_checked=0;copies_part=copies_full=copy_rects=0;copy_px=0;
+ ref_sf=ref_ctx=NULL;
 }
-/* the chip's copy to one buffer, between begin and finish. near_: a rectangle to check afterwards, if it was done in parts */
-static int copy_screen(void *ctx,int slot,unsigned w,unsigned h,int want,struct area *near_,int *in_parts){
- enum{MOST=16};struct area a[MOST];unsigned n=0,i;int rc=0;uint64_t t=now_ns();*in_parts=0;
+static void copy_say(void){
+ if(copies_part)printf("copy_parts=%u full=%u rectangles=%u screen_pct=%u part_us=%u full_us=%u timed=%u/%u checked=%d+%d way=%d\n",copies_part,copies_full,copy_rects,
+  (unsigned)(copy_px*100/((unsigned long long)copies_part*800*480)),copy_n[1]?(unsigned)(copy_ns[1]/copy_n[1]/1000):0,copy_n[0]?(unsigned)(copy_ns[0]/copy_n[0]/1000):0,
+  copy_n[1],copy_n[0],copy_seen[0],copy_seen[1],copy_way);
+}
+static void copy_close(void){
+ unsigned i;copy_say();ref_close();
+ for(i=0;i<2;i++)if(copy_old[i]){g.context_free(copy_old[i]);copy_old[i]=NULL;}
+ copy_way=-1;copies_part=copies_full=copy_rects=0;copy_px=0;
+ memset(copy_ok,0,sizeof copy_ok);memset(copy_seen,0,sizeof copy_seen);memset(copy_after,0,sizeof copy_after);memset(copy_ns,0,sizeof copy_ns);memset(copy_n,0,sizeof copy_n);
+}
+/* Full copies from now on. The clip may be what went wrong, and nothing says whether taking it off worked: both buffers get new
+ * contexts, which never had one. The old ones may still be in use by our callers and are freed at the end. */
+static void copy_stop(const char *why){
+ unsigned i;
+ for(i=0;i<2;i++)if(g.ctx[i]&&!copy_old[i]){
+  void *c=NULL;if(g.context_create(&c)||!c)continue;
+  if(g.context_surface(c,g.surface[i])){g.context_free(c);continue;}
+  copy_old[i]=g.ctx[i];g.ctx[i]=c;
+ }
+ printf("copy_check=%s full_copies_from_now\n",why);copy_say();copy_way=0;ref_close();
+}
+static int copy_whole(void *ctx,unsigned w,unsigned h){return g.scale(ctx,g.src,NULL,0,0,(int)w-1,(int)h-1,0,0,799,479);}
+/* the chip's copy to one buffer, between begin and finish */
+static int copy_screen(void *ctx,int slot,unsigned w,unsigned h,int want,int *in_parts){
+ enum{MOST=8};struct area a[3*MOST];unsigned n=0,i;int rc=0,clipped=0;uint64_t t=now_ns();*in_parts=0;
  if(copy_way<0){const char *e=getenv("MMI_COPY");copy_way=e&&!strcmp(e,"parts")?1:e&&!strcmp(e,"check")?2:0;
   if(copy_way){void *c=dlsym(g.lib,"gf_context_set_clipping"),*d=dlsym(g.lib,"gf_context_disable_clipping");if(!c||!d)copy_way=0;else{memcpy(&copy_clip,&c,sizeof c);memcpy(&copy_unclip,&d,sizeof d);}
    printf("display_copy=%s\n",copy_way==2?"check":copy_way?"parts":"full");}}
@@ -362,28 +402,46 @@ static int copy_screen(void *ctx,int slot,unsigned w,unsigned h,int want,struct 
   if(copy_ok[slot]&&g.shown&&!master_all&&!want&&!copy_vol[slot]&&t-copy_full[slot]<UINT64_C(10000000000))n=copy_list(owed[slot],w/16,h/16,a,MOST);
   copy_ok[slot]=0;                                    /* until the copy is done */
  }
- if(!n){rc=g.scale(ctx,g.src,NULL,0,0,(int)w-1,(int)h-1,0,0,799,479);if(slot>=0&&slot<2)copy_full[slot]=t;copies_full++;return rc;}
+ if(!n){rc=copy_whole(ctx,w,h);if(slot>=0&&slot<2)copy_full[slot]=t;copies_full++;return rc;}
  for(i=0;i<n&&!rc;i++){
   unsigned x0,y0,x1,y1;copy_grow(&a[i],w,h);x0=a[i].x0*800/w;x1=a[i].x1*800/w;y0=a[i].y0*800/w;y1=a[i].y1*800/w;
-  /* the whole copy every time, but the chip may only write here. Enlarging just this part came out differently at 640x384: 4 to 5
-   * puts every fifth pixel exactly between two, and the step is rounded another way for another size (emulator, 1 Jan 2027) */
-  rc=copy_clip(ctx,(int)x0,(int)y0,(int)x1-1,(int)y1-1);if(!rc)rc=g.scale(ctx,g.src,NULL,0,0,(int)w-1,(int)h-1,0,0,799,479);copy_px+=(unsigned long long)(x1-x0)*(y1-y0);
+  if(w==800)rc=g.scale(ctx,g.src,NULL,(int)x0,(int)y0,(int)x1-1,(int)y1-1,(int)x0,(int)y0,(int)x1-1,(int)y1-1);
+  else{
+   /* the whole copy every time, but the chip may only write here. Enlarging just this part came out differently at 640x384: 4 to 5
+    * puts every fifth pixel exactly between two, and the step is rounded another way for another size (emulator, 1 Jan 2027) */
+   clipped=1;rc=copy_clip(ctx,(int)x0,(int)y0,(int)x1-1,(int)y1-1);if(!rc)rc=copy_whole(ctx,w,h);
+  }
+  copy_px+=(unsigned long long)(x1-x0)*(y1-y0);
  }
- copy_unclip(ctx);                                   /* returns nothing: what is left in the register is not an error */
- if(rc){printf("copy_parts=failed rc=%d full_copies_from_now\n",rc);copy_way=0;copies_full++;return g.scale(ctx,g.src,NULL,0,0,(int)w-1,(int)h-1,0,0,799,479);}
- copies_part++;copy_rects+=n;*near_=a[0];*in_parts=1;return rc;
+ if(clipped){int r=copy_clip(ctx,0,0,799,479);if(!rc)rc=r;copy_unclip(ctx);} /* disabling returns nothing; what is left in the register is not an error */
+ copies_part++;copy_rects+=n;
+ if(rc){*in_parts=-1;printf("copy_rc=%d\n",rc);return 0;}           /* copy_done does it again, in full */
+ *in_parts=1;return 0;
 }
-/* after the chip has finished: this buffer shows all of the master */
-static int copy_done(void *ctx,int slot,unsigned w,unsigned h,int want,const struct area *near_,int in_parts){
- int rc=0,c;if(!copy_way||slot<0||slot>1)return 0;
- memset(owed[slot],0,sizeof owed[slot]);copy_vol[slot]=want;copy_ok[slot]=1;
- if(!in_parts||(copy_way==1&&(w==800||copy_checked>=COPY_CHECKS)))return 0;
- copy_checked++;c=copy_compare(slot,w,h,copy_way==2?NULL:near_);
- if(!c){if(copy_way==1&&copy_checked==COPY_CHECKS)puts("copy_check=same");return 0;}
- if(c>0&&copy_way==2)return 0;                        /* go on and count them */
- printf("copy_check=%s full_copies_from_now\n",c<0?"not_possible":"differs");copy_way=0;
- if(g.begin(ctx))return -1;
- rc=g.scale(ctx,g.src,NULL,0,0,(int)w-1,(int)h-1,0,0,799,479);if(!rc)rc=g.finish(ctx);g.end(ctx);return rc;
+/* a full copy outside copy_screen */
+static int copy_again(int slot,unsigned w,unsigned h){
+ int rc;void *c=g.ctx[slot];if(g.begin(c))return -1;
+ rc=copy_whole(c,w,h);if(!rc)rc=g.finish(c);g.end(c);return rc;
+}
+/* after the chip has finished, took ns. Is this buffer what a full copy would have made it, and is it worth it? */
+static int copy_done(int slot,unsigned w,unsigned h,int want,int in_parts,uint64_t ns,int phone){
+ int c,part=in_parts!=0;if(!copy_way||slot<0||slot>1)return 0;
+ if(in_parts<0){copy_stop("failed");return copy_again(slot,w,h);}
+ /* only the phone's pictures, without the bar, and not the first copies of a session */
+ if(phone&&!want&&copies_full>2){copy_ns[part]+=ns;copy_n[part]++;}
+ if((copies_part+copies_full)%100==0)copy_say();
+ memset(owed[slot],0,sizeof owed[slot]);
+ if(!want&&(part||copy_after[slot]==1||copy_way==2)){
+  c=0;
+  if(copy_way==2)c=copy_compare(slot,w,h,0,1);
+  /* the first two in parts per buffer, and the first full one after them. Lines 0, 8, .. and then 7, 15, .. : upper and lower edges */
+  else if(!part||copy_seen[slot]<2)c=copy_compare(slot,w,h,part&&copy_seen[slot]?7:0,8);
+  if(part){if(copy_seen[slot]<2)copy_seen[slot]++;if(!copy_after[slot])copy_after[slot]=1;}else if(copy_after[slot]==1)copy_after[slot]=2;
+  if(c<0||(c&&copy_way==1)){copy_stop(c<0?"not_possible":part?"part_differs":"full_differs");return copy_again(slot,w,h);}
+  if(copy_way==1&&ref_sf&&copy_seen[0]==2&&copy_seen[1]==2&&copy_after[0]==2&&copy_after[1]==2){puts("copy_check=same");ref_close();}
+ }
+ if(copy_way==1&&copy_n[1]>=20&&copy_n[0]>=2&&copy_ns[1]/copy_n[1]*10>=copy_ns[0]/copy_n[0]*8){copy_stop("slower");return 0;}
+ copy_vol[slot]=want;copy_ok[slot]=1;return 0;
 }
 /* Writing to graphics memory without the graphics library's copy. MMI_SEND: gf (default) = the library copies;
  * pairs = 8 bytes at a time; burst = the converter writes through a cached view, every line of it leaves as one 32-byte burst.
@@ -521,9 +579,9 @@ static void vol_close(void){
  if(vol_src&&g.surface_free)g.surface_free(vol_src);
  vol_ctx=vol_src=NULL;vol_has=vol_on=0;
 }
-/* 0 drawn, 2 nothing changed so nothing to show, -1 not possible */
-static int paint_master(void *ctx,const struct cp_h264_picture *p,int slot){
- struct area near_;int in_parts;unsigned at=0,w=p->width,h=p->height,parts=0;struct mmi_dirty_run run;uint64_t t;int rc,want;
+/* first half: the master copy gets what changed; no screen buffer is touched. 1 something changed, 0 nothing, -1 not possible */
+static int master_take(const struct cp_h264_picture *p){
+ unsigned at=0,w=p->width,h=p->height,parts=0;struct mmi_dirty_run run;uint64_t t;int rc;
  if(!g.src||g.sw!=w||g.sh!=h){
   direct_end();if(g.sc&&g.context_free)g.context_free(g.sc);
   if(g.src&&g.surface_free)g.surface_free(g.src);
@@ -553,18 +611,25 @@ again:
   if(upload_at(g.sc,w,run.x,run.y,run.width,run.rows))return -1;
   copy_mark(w,h,run.x,run.y,run.width,run.rows);mmi_dirty_keep(kept,p->i420,w,h,&run);sent_px+=(unsigned long long)run.width*run.rows;parts=1;block_ok=0;
  }
+ return (int)parts;
+}
+static int taken=-1; /* what master_take said for this picture, when it was called ahead of time; -1: not called */
+/* 0 drawn, 2 nothing changed so nothing to show, -1 not possible */
+static int paint_master(void *ctx,const struct cp_h264_picture *p,int slot){
+ int in_parts,rc,want,parts=taken;unsigned w=p->width,h=p->height;uint64_t t;
+ taken=-1;if(parts<0&&(parts=master_take(p))<0)return -1;
  want=vol_off?0:vol_now();
  if(!parts&&g.shown&&!master_all&&want==vol_on)return 2;
  if(want&&vol_ready(want)){puts("volume_bar=not_possible");vol_off=1;want=0;}
  t=now_ns();
  direct_settle();STEP(6);if(g.begin(ctx))return -1;
- STEP(7);rc=copy_screen(ctx,slot,w,h,want,&near_,&in_parts);
+ STEP(7);rc=copy_screen(ctx,slot,w,h,want,&in_parts);
  if(!rc&&want&&g.scale(ctx,vol_src,NULL,0,0,VOL_W-1,VOL_H-1,(800-VOL_W)/2,480-VOL_H-24,(800-VOL_W)/2+VOL_W-1,480-25)){puts("volume_bar=not_drawn");vol_off=1;}
  if(want&&!vol_on)printf("volume_bar=%d\n",want-1);
  vol_on=want;
  STEP(8);if(!rc)rc=g.finish(ctx);
  if(master_all)copy_ok[0]=copy_ok[1]=0;
- g.end(ctx);blit_ns+=now_ns()-t;++blits;master_all=0;if(!rc)rc=copy_done(ctx,slot,w,h,want,&near_,in_parts);
+ g.end(ctx);t=now_ns()-t;blit_ns+=t;++blits;master_all=0;if(!rc)rc=copy_done(slot,w,h,want,in_parts,t,p->phone);
  if(blits==1||blits==10||blits%100==0)printf("display_master=chip blits=%u blit_ms=%u input=%ux%u rc=%d\n",blits,(unsigned)(blit_ns/1000000),w,h,rc);
  if(rc)return -1;
  /* The other way (the processor enlarges and sends everything) takes about 180 ms a picture in the car. In the car (29 Dec,
@@ -635,14 +700,64 @@ static int ready_flag;static unsigned pressed_at; /* milliseconds; 0: none waiti
 #define SET(x,y) __atomic_store_n(&(x),(y),__ATOMIC_RELEASE)
 unsigned mmi_gf_stream_phone_shown(void){return GET(seen.shown);}
 static uint64_t step_ns[3]; /* waiting for a free screen buffer, all of the painting, the swap */
+/* MMI_SWAP=ahead: changing to the new picture waits for the display, 12 to 13 ms in the car. A small thread does that waiting, and
+ * meanwhile the next picture is worked out and sent to the master copy, which the display does not use. Nothing else overlaps: the
+ * next screen buffer is asked for, and everybody else touches the display, only after swap_wait. MMI_SWAP=now (default): as before. */
+static struct {pthread_t id;int running,quit,busy,bad,phone,way;unsigned ahead,waited;uint64_t start,ns;pthread_mutex_t lock;pthread_cond_t go,done;}
+ sw={.way=-1,.lock=PTHREAD_MUTEX_INITIALIZER,.go=PTHREAD_COND_INITIALIZER,.done=PTHREAD_COND_INITIALIZER};
+/* One more picture is on the screen since n. shown_at is not written in one go on this processor: the swap thread writes it here, all
+ * others only after swap_wait, while they hold held_screen, so nobody can hand over the next swap */
+static void swap_count(int phone,uint64_t n){
+ if(phone){unsigned gap=seen.shown_at?(unsigned)((n-seen.shown_at)/1000000):0;if(gap>seen.gap_ms)SET(seen.gap_ms,gap);seen.shown_at=n;
+  {unsigned q=GET(pressed_at),w;if(q&&(int)((unsigned)(n/1000000)-q)>=0){SET(pressed_at,0);w=(unsigned)(n/1000000)-q;if(w<60000&&w>seen.press_ms)SET(seen.press_ms,w);}}
+  SET(seen.shown,seen.shown+1);}
+}
+static void *swap_loop(void *v){
+ (void)v;pthread_mutex_lock(&sw.lock);
+ for(;;){
+  uint32_t id=TEST_ID;int bad;uint64_t n;
+  while(!sw.busy&&!sw.quit)pthread_cond_wait(&sw.go,&sw.lock);
+  if(!sw.busy)break;
+  pthread_mutex_unlock(&sw.lock);bad=control(UINT32_C(0x80040504),&id,4);pthread_mutex_lock(&sw.lock);
+  n=now_ns();sw.ns+=n-sw.start;sw.bad|=bad!=0;sw.busy=0;
+  if(!bad)swap_count(sw.phone,n);
+  pthread_cond_broadcast(&sw.done);
+ }
+ pthread_mutex_unlock(&sw.lock);return NULL;
+}
+/* until the last change of pictures is over. -1: one of them failed */
+static int swap_wait(void){
+ int bad;if(!sw.running)return 0;
+ pthread_mutex_lock(&sw.lock);if(sw.busy)sw.waited++;while(sw.busy)pthread_cond_wait(&sw.done,&sw.lock);bad=sw.bad;pthread_mutex_unlock(&sw.lock);
+ return bad?-1:0;
+}
+static void swap_start(void){
+ if(sw.way<0){const char *e=getenv("MMI_SWAP");sw.way=e&&!strcmp(e,"ahead");if(sw.way)puts("display_swap=ahead");}
+ if(!sw.way||sw.running)return;
+ sw.quit=sw.busy=sw.bad=0;if(pthread_create(&sw.id,NULL,swap_loop,NULL)){sw.way=0;puts("display_swap=not_started");return;}
+ sw.running=1;
+}
+static void swap_stop(void){
+ if(!sw.running)return;
+ pthread_mutex_lock(&sw.lock);sw.quit=1;pthread_cond_signal(&sw.go);pthread_mutex_unlock(&sw.lock);
+ pthread_join(sw.id,NULL);sw.running=0;printf("display_swap=ended ahead=%u waited=%u swaps_ms=%u bad=%d\n",sw.ahead,sw.waited,(unsigned)(sw.ns/1000000),sw.bad);sw.ahead=sw.waited=0;sw.ns=0;
+}
 static int draw_frame(void *unused,const struct cp_h264_picture *p) {
  struct {uint32_t v[4],guard;} vfb={{TEST_ID,UINT32_C(0xffffffff),0,0},UINT32_C(0xa55a5aa5)};
  union {uint32_t align;unsigned char b[128];} info;
  uint64_t start=now_ns();unsigned i;int slot;uint32_t id=TEST_ID;
  (void)unused;
  if(p->visible_width!=p->width||p->visible_height!=p->height||p->left||p->top||!good_size(p->width,p->height))return display_error("picture_shape",0);
+ taken=-1;
+ if(sw.running&&g.shown&&g.fast&&!draw_all&&(!p->stride||planes_ok(p))){
+  int n;uint64_t s=now_ns();set_range(p->full_range);n=master_take(p);step_ns[1]+=now_ns()-s;
+  if(n>=0){taken=n;sw.ahead++;
+   if(!n&&!master_all&&(vol_off?0:vol_now())==vol_on){taken=-1;++same_pictures;if(p->phone)SET(seen.same,seen.same+1);g.draw_ns+=now_ns()-start;return 0;}}
+ }
+ {uint64_t s=now_ns();STEP(9);if(swap_wait())return display_error("swap",0);step_ns[2]+=now_ns()-s;}
+ {uint64_t s=now_ns();
  STEP(1);if(control(UINT32_C(0xc0100503),vfb.v,16)||vfb.guard!=UINT32_C(0xa55a5aa5))return display_error("draw_buffer",0);
- step_ns[0]+=now_ns()-start;
+ step_ns[0]+=now_ns()-s;}
  slot=(int)vfb.v[1]==g.sid[0]?0:(int)vfb.v[1]==g.sid[1]?1:-1;if(slot<0)return display_error("surface_slot",0);
  if(!g.surface[slot]) {
   if(g.surface_attach(&g.surface[slot],g.dev,vfb.v[1])||!g.surface[slot])return display_error("surface_attach",0);
@@ -652,14 +767,19 @@ static int draw_frame(void *unused,const struct cp_h264_picture *p) {
   if(g.context_create(&g.ctx[slot])||!g.ctx[slot]||g.context_surface(g.ctx[slot],g.surface[slot]))return display_error("context",0);
  }
  {uint64_t s=now_ns();i=(unsigned)paint(g.ctx[slot],p,slot);step_ns[1]+=now_ns()-s;}if(i==2){++same_pictures;if(p->phone)SET(seen.same,seen.same+1);g.draw_ns+=now_ns()-start;return 0;}if(i)return -1;
- STEP(9);{uint64_t s=now_ns();int bad=control(UINT32_C(0x80040504),&id,4);step_ns[2]+=now_ns()-s;if(bad)return display_error("swap",0);}
+ STEP(9);
+ if(sw.running&&g.shown){
+  if(p->phone&&!GET(seen.shown))printf("phone_picture_shown=1 input=%ux%u\n",p->width,p->height);
+  pthread_mutex_lock(&sw.lock);sw.phone=p->phone;sw.start=now_ns();sw.busy=1;pthread_cond_signal(&sw.go);pthread_mutex_unlock(&sw.lock);
+  g.draw_ns+=now_ns()-start;++g.frames;goto said;
+ }
+ {uint64_t s=now_ns();int bad=control(UINT32_C(0x80040504),&id,4);step_ns[2]+=now_ns()-s;if(bad)return display_error("swap",0);}
  if(!g.shown){if(still_original()||!guard_alive())return -1;g.shown=1;if(show_one(TEST_ID))return display_error("show",0);printf("display_frame_visible=1 source=%s\n",p->phone?"phone":"page");}
  g.draw_ns+=now_ns()-start;
  ++g.frames;SET(ready_flag,1);
- if(p->phone){uint64_t n=now_ns();unsigned gap=seen.shown_at?(unsigned)((n-seen.shown_at)/1000000):0;if(gap>seen.gap_ms)SET(seen.gap_ms,gap);seen.shown_at=n;
-  if(!seen.shown)printf("phone_picture_shown=1 input=%ux%u\n",p->width,p->height);
-  {unsigned q=GET(pressed_at),w;if(q){SET(pressed_at,0);w=(unsigned)(n/1000000)-q;if(w<60000&&w>seen.press_ms)SET(seen.press_ms,w);}}
-  SET(seen.shown,seen.shown+1);}
+ if(p->phone&&!seen.shown)printf("phone_picture_shown=1 input=%ux%u\n",p->width,p->height);
+ swap_count(p->phone,now_ns());
+said:
  if(g.frames%30==0)printf("draw_steps frames=%u buffer_ms=%u paint_ms=%u blit_ms=%u swap_ms=%u\n",g.frames,(unsigned)(step_ns[0]/1000000),(unsigned)(step_ns[1]/1000000),(unsigned)(blit_ns/1000000),(unsigned)(step_ns[2]/1000000));
  if(g.frames%30==0)printf("render_frames=%u elapsed_ms=%u render_ms=%u convert_ms=%u upload_ms=%u gf_scale=%d drawn_pct=%u\n",g.frames,(unsigned)((now_ns()-g.started)/1000000),(unsigned)(g.draw_ns/1000000),(unsigned)(g.convert_ns/1000000),(unsigned)(g.upload_ns/1000000),g.fast,(unsigned)(sent_px*100/((unsigned long long)g.frames*384000)));
  if(g.frames%15==0)printf("video_frames_presented=%u\n",g.frames);
@@ -958,12 +1078,12 @@ static void draw_start(void){
  if(!dt.next)dt.next=malloc(800*480*3/2);
  if(!dt.now)dt.now=malloc(800*480*3/2);
  if(!dt.next||!dt.now||pthread_create(&dt.id,NULL,draw_loop,NULL)){off=1;puts("draw_thread=not_started");return;}
- dt.running=1;
+ dt.running=1;swap_start();
 }
 static void draw_stop(void){
  if(!dt.running)return;
  pthread_mutex_lock(&dt.lock);dt.quit=1;pthread_cond_signal(&dt.wake);pthread_mutex_unlock(&dt.lock);
- pthread_join(dt.id,NULL);dt.running=0;
+ pthread_join(dt.id,NULL);dt.running=0;swap_stop();
  av_buffer_unref(&dt.next_pin);av_buffer_unref(&dt.now_pin);
  printf("draw_handoff pin_enabled=%d pinned=%u copied=%u total_us=%llu\n",
         dt.pin_enabled,dt.pinned,dt.copied,(unsigned long long)(dt.handoff_ns/1000));
@@ -974,7 +1094,7 @@ int mmi_gf_stream_hide(void){
  if(!registered||video_layer||!g.shown)return -1;
  /* a picture still waiting must not be drawn when we come back */
  pthread_mutex_lock(&dt.lock);dt.fresh=0;pthread_mutex_unlock(&dt.lock);
- pthread_mutex_lock(&dt.held_screen);behind=1;seen.shown_at=0;pthread_mutex_unlock(&dt.held_screen);
+ pthread_mutex_lock(&dt.held_screen);swap_wait();behind=1;seen.shown_at=0;pthread_mutex_unlock(&dt.held_screen);
  if(snapshot(state,sizeof state)||foreground(state,&current))return -1;
  if(current==TEST_ID)return show_one(original_id)?-1:0;
  return 0;
@@ -1030,9 +1150,10 @@ static void stream_close(void *unused) {
   else if(current==TEST_ID){if(vcap_on&&capture(0))restore=-1;if(show_one(original_id))restore=-1;}
   else expected=current;
  }
+ copy_close();
  for(i=0;i<2;i++){if(g.ctx[i]&&g.context_free)g.context_free(g.ctx[i]);if(g.surface[i]&&g.surface_free)g.surface_free(g.surface[i]);}
  if(g.sc&&g.context_free)g.context_free(g.sc);
- vol_close();copy_close();direct_end();
+ vol_close();direct_end();
  if(g.src&&g.surface_free)g.surface_free(g.src);
  if(g.dev&&g.dev_detach)g.dev_detach(g.dev);if(g.lib)dlclose(g.lib);free(g.rgba);
  if(registered){unregister=control(UINT32_C(0x80040501),&id,4);a=strstr(saved_state,"The displays are not locked");

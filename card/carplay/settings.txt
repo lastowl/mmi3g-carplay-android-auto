@@ -20,6 +20,7 @@ SEND auto
 DECODER fast
 DEPTH 16
 COPY full
+SWAP now
 NIGHT phone
 ENTRY install
 WIRELESS 0
