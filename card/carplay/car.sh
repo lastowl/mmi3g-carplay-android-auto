@@ -29,7 +29,8 @@ status)
 logs)
     # always the first thing a card does, and never a reason to stop
     [ -d "$H/logs" ] || { say no_logs; exit 0; }
-    n=0; while [ -d "$SD/car-logs/$n" ]; do n=$((n+1)); [ $n -le 500 ] || exit 1; done
+    # the newest 20 copies stay on the card; each holds the last 12 starts
+    n=0; for d in "$SD"/car-logs/*; do d=${d##*/}; case "$d" in ''|*[!0-9]*) ;; *) [ "$d" -ge $n ] && n=$((d+1)) ;; esac; done
     [ -d "$SD/car-logs" ] || mkdir "$SD/car-logs" || exit 1
     mkdir "$SD/car-logs/$n" || exit 1
     ksh "$0" status > "$SD/car-logs/$n/version.txt" 2>&1; bad=0
@@ -38,6 +39,8 @@ logs)
         [ -d "$d" ] && { ln=$((ln+1)); CARPART="Log $ln of $lm: "; }
         if [ -d "$d" ]; then tree "$d" "$SD/car-logs/$n/${d##*/}" || bad=1; elif [ -f "$d" ]; then cp "$d" "$SD/car-logs/$n/" || bad=1; fi
     done
+    # old ones go only after a whole new copy
+    [ $bad = 0 ] && for d in "$SD"/car-logs/*; do on=${d##*/}; case "$on" in ''|*[!0-9]*) ;; *) [ "$on" -le $((n-20)) ] && rm -R -f "$d" ;; esac; done
     say "logs_copied folder=car-logs/$n logs=$lm bad=$bad"; exit $bad ;;
 check)
     # is the version in the car complete and the same as this card's, file by file?
@@ -50,7 +53,10 @@ check)
     say "check_done bad=$bad"; exit $bad ;;
 install)
     [ -d "$BASE" ] || { say refused_no_disk; exit 1; }
-    for f in carplay/carplay.sh carplay/settings.txt carplay/mmi-carplay-live carplay/version.txt mfi/identity.pk8 mfi/certificate.p7b run.sh; do [ -s "$SD/$f" ] || { say "refused_missing_$f"; exit 1; }; done
+    OWN="mfi/identity.pk8 mfi/certificate.p7b"
+    # an update file (update.sh) has no certificates: what the car has stays as it is
+    [ "$CARKEEP" = 1 ] && { OWN=; [ -s "$H/mfi/identity.pk8" ] && [ -s "$H/mfi/certificate.p7b" ] || { say refused_no_certificates_in_car; exit 1; }; }
+    for f in carplay/carplay.sh carplay/settings.txt carplay/mmi-carplay-live carplay/version.txt $OWN run.sh; do [ -s "$SD/$f" ] || { say "refused_missing_$f"; exit 1; }; done
     ( umask 077; [ -d "$H" ] || mkdir "$H" ) && [ -w "$H" ] || { say refused_not_writable; exit 1; }
     umask 077; rm -R -f "$H/carplay.new"
     if ! tree "$SD/carplay" "$H/carplay.new"; then rm -R -f "$H/carplay.new"; say failed_nothing_changed; exit 1; fi
@@ -58,6 +64,7 @@ install)
     # what belongs to the owner stays through updates; the phones' trust only when the car has none
     for d in mfi trust logs; do [ -d "$H/$d" ] || mkdir "$H/$d"; done
     for f in identity.pk8 certificate.p7b; do
+        [ "$CARKEEP" = 1 ] && continue
         same "$SD/mfi/$f" "$H/mfi/$f" && continue
         cp "$SD/mfi/$f" "$H/mfi/$f.new" && same "$SD/mfi/$f" "$H/mfi/$f.new" && mv -f "$H/mfi/$f.new" "$H/mfi/$f" || { rm -R -f "$H/carplay.new"; say failed_identity; exit 1; }
     done

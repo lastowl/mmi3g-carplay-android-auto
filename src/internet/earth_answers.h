@@ -24,4 +24,5 @@ void earth_ops(struct earth *,struct proxy_ops *);
 void earth_step(struct earth *,uint64_t now_ms,int online); /* fetches the settings file when somebody waits for it */
 void earth_count(const struct earth *,struct earth_numbers *);
 void earth_close(struct earth *);
+extern const char *const update_hosts[]; /* the only names that port 443 goes through for */
 #endif

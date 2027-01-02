@@ -20,7 +20,7 @@ static uint64_t ms(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);ret
 static int on(const char *n){const char *e=getenv(n);return e&&!strcmp(e,"1");}
 static void feed(void *a,const uint8_t *b,size_t n){adb_usb_in(a,b,n);}
 static void *run(void *v){
- static const char *const hosts[]={SERVER,HERE,NULL},*const names[]={"off","asking","waits_for_owner","online","broken"};
+ static const char *const hosts[]={SERVER,HERE,"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com",NULL},*const names[]={"off","asking","waits_for_owner","online","broken"};
  struct adb_key *k=NULL;struct adb *a=NULL;struct earth *e=NULL;struct proxy *p=NULL;struct adb_config c;struct earth_config ec;struct proxy_ops o;struct proxy_limits l;struct proxy_numbers n;
  const char *f=getenv("MMI_ADB_KEY"),*x,*why="key";uint64_t began=ms(),now,told=0;int s,last=-1,r;(void)v;
  x=getenv("MMI_ADB_KEY_MAKER"); /* a process of its own is making it: a second one here would only take its time, and be lost with this session */

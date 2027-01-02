@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200112L
 #define _QNX_SOURCE 1
+#include "update_check.h"
+#include "update_fetch.h"
 #include "panel_sample.h"
 #include "phone_link.h"
 
@@ -1600,6 +1602,8 @@ int main(int argc,char **argv){
  int android_only=argc==5&&!strcmp(argv[1],"--android"); /* MANAGER CERTIFICATE KEY */
  int wireless_only=argc==7&&!strcmp(argv[1],"--wireless"); /* MANAGER IDENTITY_DIR CRYPTO SETTINGS DEVICE */
  int settings_only=argc==4&&!strcmp(argv[1],"--settings"); /* MANAGER END_FILE */
+ int update_only=argc==4&&(!strcmp(argv[1],"--update-info")||!strcmp(argv[1],"--update-unpack"));
+ int fetch_only=argc==5&&!strcmp(argv[1],"--update-fetch"); /* PORT FOLDER VERSION_NOW */
  int link_pending=0,auth_rc=0,link_rc=0;const char *auth_stage="startup",*link_stage="usbmux_open";
  const char *stage="startup",*first_stage;FILE *f;
  memset(&stream,0,sizeof stream);memset(&airplay,0,sizeof airplay);memset(&pairing,0,sizeof pairing);
@@ -1653,7 +1657,7 @@ int main(int argc,char **argv){
   if(!pthread_getschedparam(pthread_self(),&policy,&sp))printf("priority=%d was=%d rc=%d\n",(int)sp.sched_priority,was,rc);
  }
  if(automatic){pthread_t ct;since_start();if(!pthread_create(&ct,NULL,clock_lines,NULL))pthread_detach(ct);}
- if(!display_only&&!notice_only&&!settings_only&&!android_only&&!wireless_only&&!guard_mode&&!media_mode&&!platform_only&&!(argc==3&&!strcmp(argv[1],"--mic-check"))&&!(argc==2&&(!strcmp(argv[1],"--phone-first")||!strcmp(argv[1],"--speaker-check")||!strcmp(argv[1],"--music-check")||!strcmp(argv[1],"--panel-sample"))) && !automatic &&
+ if(!display_only&&!notice_only&&!settings_only&&!update_only&&!fetch_only&&!android_only&&!wireless_only&&!guard_mode&&!media_mode&&!platform_only&&!(argc==3&&!strcmp(argv[1],"--mic-check"))&&!(argc==2&&(!strcmp(argv[1],"--phone-first")||!strcmp(argv[1],"--speaker-check")||!strcmp(argv[1],"--music-check")||!strcmp(argv[1],"--panel-sample"))) && !automatic &&
     !(argc==6&&(!strcmp(argv[1],"--run")||!strcmp(argv[1],"--pair-and-run")))){
   puts("usage: mmi-carplay-live --panel-sample | --phone-first | --receiver|--run|--pair-and-run IDENTITY_DIR PRIVATE_PAIR_PLIST CRYPTO_LIBRARY LAYER_MANAGER_PID");return 64;
  }
@@ -1687,6 +1691,14 @@ int main(int argc,char **argv){
   cleanup=mmi_gf_stream_cleanup_result();
   printf("session_exit=%d display_cleanup=%d\n",arc,cleanup);
   fflush(stdout);fflush(stderr);_exit(cleanup?61:arc);
+ }
+ if(fetch_only){signal(SIGPIPE,SIG_IGN);alarm(1800);setvbuf(stdout,NULL,_IOLBF,0);return (int)update_fetch((unsigned)atoi(argv[2]),argv[3],argv[4],update_key);}
+ if(update_only){
+  /* --update-info FILE VERSION_NOW: is it a good update, and newer? --update-unpack FILE FOLDER: every file checked while it is written */
+  char v[24];const char *why="?";int urc,look=!strcmp(argv[1],"--update-info");
+  urc=look?update_info(argv[2],update_key,v,&why):update_unpack(argv[2],update_key,argv[3],v,&why);
+  printf("update=%s version=%s newer=%d\n",why,*v?v:"-",!urc&&look&&update_newer(v,argv[3]));
+  return urc?1:0;
  }
  if(settings_only){
   struct mmi_video_output out;long pid=strtol(argv[2],NULL,10);int src=0,cleanup;extern int settings_live_alone(struct mmi_video_output *,const char *);

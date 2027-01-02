@@ -10,7 +10,7 @@ for f in adb_link adb_key adb_crypto android_net; do $C -I$I -I$I/android -DADB_
 cp /w/build/sound_codec.o /o/sound_codec.o
 cd /w/src; av=port/libavc
 export INC="-I/w/include -Iport -I$av/common -I$av/common/riscv -I$av/decoder -Ilwip/src/include -Iport/native/include -Iport/native/vendor/monocypher -I/w/src/internet -I/w/src/earth -I/w/src/internet/android -DMMI_LIVE_NCM -DMMI_WIRELESS_SOUND -I/w/src/sound -I/w/third_party/ffmpeg/qnx/include -idirafter /w/third_party/ffmpeg/compat"
-one() { f=$1; extra=; case $f in port/aa/aa_net.c|port/air.c) extra="-idirafter /w/qnx-include";; esac; case $f in port/video_lwip.c) sed -E 's/(^|[^.>_a-zA-Z])eof\b/\1video_eof/g' $f > /o/video_lwip.c; f=/o/video_lwip.c;; esac; o=/o/$(echo $f | tr / _); s=-std=gnu99; case $f in port/pcm_output.c|port/stack_test.c|port/video_lwip.c) s="$s";; esac; sh /w/third_party/sdk-build/sdk/shle-nto-gcc -c -O2 $s -Wall $INC $extra $f -o $o.o 2> $o.err && echo "OK $f" || echo "FAIL $f"; }
+one() { f=$1; extra=; case $f in port/aa/aa_net.c|port/air.c|port/update_fetch.c) extra="-idirafter /w/qnx-include";; esac; case $f in port/video_lwip.c) sed -E 's/(^|[^.>_a-zA-Z])eof\b/\1video_eof/g' $f > /o/video_lwip.c; f=/o/video_lwip.c;; esac; o=/o/$(echo $f | tr / _); s=-std=gnu99; case $f in port/pcm_output.c|port/stack_test.c|port/video_lwip.c) s="$s";; esac; sh /w/third_party/sdk-build/sdk/shle-nto-gcc -c -O2 $s -Wall $INC $extra $f -o $o.o 2> $o.err && echo "OK $f" || echo "FAIL $f"; }
 export -f one
 sed 's/\r$//' qnx-sources.txt | xargs -P 6 -I{} bash -c 'one {}' > /o/res
 grep -c ^OK /o/res; grep ^FAIL /o/res | sort

@@ -8,7 +8,7 @@
 #define HERE "127.0.0.1" /* how the changed map program names us */
 struct internet {struct inet *link;struct earth *earth;struct proxy *proxy;unsigned damaged;int on;};
 struct internet *internet_open(const struct internet_config *c,uint64_t now){
- static const char *const hosts[]={SERVER,HERE,NULL};
+ static const char *const hosts[]={SERVER,HERE,"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com",NULL};
  struct internet *s;struct inet_config ic;struct earth_config ec;struct proxy_ops ops;struct proxy_limits lim;unsigned i;
  if(!c||!c->usb_out||!c->random||!(s=calloc(1,sizeof *s)))return NULL;
  memset(&ic,0,sizeof ic);ic.ctx=c->ctx;for(i=0;i<6;i++)ic.mac[i]=c->mac[i];

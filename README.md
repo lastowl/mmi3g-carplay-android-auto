@@ -2,7 +2,7 @@
 
 CarPlay and Android Auto on a stock MMI 3G+ (HN+), by cable through the car's own AMI socket or wireless through the car's own Bluetooth and Wi-Fi. No hardware changes.
 
-**Version 0.9.3.** Made and tested in one car: a 2014 Audi A6 (C7) with MMI touchpad, firmware `HN+R_EU_AU_K0942_4`, 800x480, Bose. Test only while parked, and at your own risk.
+**Version 0.9.7.** Made and tested in one car: a 2014 Audi A6 (C7) with MMI touchpad, firmware `HN+R_EU_AU_K0942_4`, 800x480, Bose. Test only while parked, and at your own risk.
 
 ## What works
 
@@ -25,10 +25,10 @@ Off by default. It needs version 0.9 or newer **installed** (not only run from t
 While wireless is on, the MMI runs a changed copy of its own Bluetooth program from memory. Audi's files are not touched, and a restart with the setting off brings the original back.
 
 ## Known problems
-- Wireless CarPlay draws fewer pictures a second than the cable (about 16 against 24 in our car).
-- With the phone already plugged in when the MMI starts, the first try by cable often fails; it tries again by itself.
-- If the phone drops off the cable while CarPlay is starting, pictures can be drawn more slowly until the MMI is restarted. Fixed in the next version.
-- While our settings page is open, wireless waits until you leave it or it closes after a minute.
+- Wireless CarPlay draws fewer pictures a second than the cable (at best about 16 against 25 in our car).
+- With the phone already plugged in when the MMI starts, the first try by cable often fails; it tries again by itself. A fix is being tested.
+- **Look for new versions online** does not work in this version. Updating from an SD card is not affected, but has only been tested in emulation so far.
+- The two update choices are only on the settings page while no phone is connected.
 - Not tested: calls and Bluetooth music while wireless is on, long drives, and any car or firmware other than the one above.
 - Google Maps and Google Earth in the MMI stay blocked; the phone's internet does not bring them back.
 
@@ -57,6 +57,13 @@ One pair is enough; then only that kind of phone works. We do not ship or link t
 3. Switch the MMI on, wait until its menus are up, and put the card in. Follow the messages on the screen.
 
 On firmware `HN+R_EU_AU_K0942_4` you get everything. On another MMI 3G+ version the card leaves out the menu entry and wireless, because they only fit that version. That has not been tried in a car yet.
+
+### Updating later, without the self-starting card
+Copy `mmi3g-update.bin` from the release page to any SD card, put it in, and choose **More settings > Look for an update now** on the settings page (no phone connected, parked). It shows the version it found and installs it when you press again. Your certificates, saved phones and settings stay, and the version before is kept in case the new one does not start. A restart is only needed when the menus or the start step changed; the screen says so.
+
+**Look for new versions online** (off by default; does not work in 0.9.7, to be fixed in the next version) lets the MMI fetch that same file over the phone's internet while a phone is on the cable. It needs "Internet from the iPhone" or "Internet from an Android phone" to be on. It only downloads; installing is the same press as above.
+
+Every update file is signed. The MMI refuses a file that is changed, cut short or signed by somebody else. If you make your own version, make your own key (`tools/make-update.py`).
 
 ## Where things are
 | Folder | What |

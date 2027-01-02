@@ -60,7 +60,7 @@ struct H264 {
     u8 tyb[8 + 24], tub[8 + 8], tvb[8 + 8];                 /* the unfiltered line above an intra macroblock, with its corner */
     u8 eb[EBS * 21];                                        /* a reference piece that sticks out of the picture */
     const u8 *h; int hbit, hlen;                            /* header bit reader */
-    u32 tick, mended; int single; int full;
+    u32 tick, mended; int single; int full; int ahead, batch;
     int qoff;                                               /* the edge filter does nothing for quantisers up to this one (-1: none) */
     u8 *tcn; int vpos, vend;                                /* the simpler coding (CAVLC): coefficients per 4x4 block (16 luma, 4 cb, 4 cr) of every macroblock; where the reader is, where the data ends (bits) */
 };
@@ -367,6 +367,11 @@ NI void mcl(H264 *d, u8 *dst, int ds, const u8 *s, int ss, int w, int h, int fx,
 }
 NI void mcc(u8 *d, int ds, const u8 *s, int ss, int w, int h, int fx, int fy) {
     u32 gx = 8 - fx, gy = 8 - fy; int x;
+    if (w == 2) {                                           /* both pixels of a line in one register */
+        u32 v = s[0] | (u32)s[1] << 16, n = v >> 16 | (u32)s[2] << 16, l0 = v * gx + n * fx;
+        do { u32 l1, o; s += ss; v = s[0] | (u32)s[1] << 16; n = v >> 16 | (u32)s[2] << 16; l1 = v * gx + n * fx; o = (l0 * gy + l1 * fy + 0x00200020u) >> 6; d[0] = o; d[1] = o >> 16; l0 = l1; d += ds; } while (--h > 0);
+        return;
+    }
     if (w < 4) { int a = gx * gy, b = fx * gy, c = gx * fy, e = fx * fy; for (; h > 0; h--, d += ds, s += ss) for (x = 0; x < w; x++) d[x] = (a * s[x] + b * s[x + 1] + c * s[ss + x] + e * s[ss + x + 1] + 32) >> 6; return; }
     if (!(fx | fy)) { copyb(d, ds, s, ss, w, h); return; }
     KEEP(mff, 0x00ff00ff); KEEP(k4, 0x00040004); KEEP(k20, 0x00200020);
@@ -1189,6 +1194,25 @@ static void finish(H264 *d) { d->cur->busy = 0; d->out = d->cur; d->cur = 0; }
 #ifndef BATCH
 #define BATCH 30                                            /* rows; best value found with mipssim */
 #endif
+/* Ask for the piece of the reference that a vector points to, one macroblock before it is needed: memory is far slower than this processor, and the
+ * motion filters would wait for every line. Only a hint, the pixels are the same with and without; pieces that stick out of the picture are left alone. */
+NI void ahead(H264 *d, const Buf *r, int px, int py, int w, int h, u32 mv) {
+    int mx = (s16)mv, my = (s32)mv >> 16, ix = px + (mx >> 2) - 2, iy = py + (my >> 2) - 2, j; const u8 *p, *q;
+    if (ix < 0 || iy < 0 || ix + w + 5 > d->W * 16 || iy + h + 5 > d->H * 16) return;
+    p = r->p.y + iy * ST + ix;
+    if (((__SIZE_TYPE__)p & 31) + w + 5 > 32) for (j = h + 5; j > 0; j--, p += ST) { __builtin_prefetch(p); __builtin_prefetch(p + w + 4); }
+    else for (j = h + 5; j > 0; j--, p += ST) __builtin_prefetch(p);
+    ix = (ix + 2) >> 1; iy = (iy + 2) >> 1; p = r->p.u + iy * CST + ix; q = r->p.v + iy * CST + ix;
+    for (j = (h >> 1) + 1; j > 0; j--, p += CST, q += CST) { __builtin_prefetch(p); __builtin_prefetch(q); }
+}
+IL void aheadmb(H264 *d, int k, int px, int py) {
+    const MB *m = d->mb + k; const u32 *v; int i;
+    if (INTRA(m->type)) return;
+    if (m->one) { if (m->mv0) ahead(d, d->list[m->refi[0]], px, py, 16, 16, m->mv0); return; }
+    v = d->mbx[k].mv;
+    if (m->type == T_P168) { ahead(d, d->list[m->refi[0]], px, py, 16, 8, v[0]); ahead(d, d->list[m->refi[2]], px, py + 8, 16, 8, v[8]); return; }
+    for (i = 0; i < 4; i++) ahead(d, d->list[m->refi[i]], px + (i & 1) * 8, py + (i >> 1) * 8, 8, 8, v[(i >> 1) * 8 + (i & 1) * 2]);
+}
 /* prediction, residual and edge filter for the macroblocks from a up to b, beginning at column mx, row my */
 NI void draw(H264 *d, int a, int b) {
     const u32 *co = d->co0; int k;
@@ -1196,6 +1220,7 @@ NI void draw(H264 *d, int a, int b) {
         MB *m = d->mb + k; int n = m->nco; d->m = m; d->k = k;
         if (d->mx == d->W) { d->mx = 0; d->my++; }
         if (k == a || !d->mx) { d->dy = d->cur->p.y + d->my * 16 * ST + d->mx * 16; d->du = d->cur->p.u + d->my * 8 * CST + d->mx * 8; d->dv = d->cur->p.v + d->my * 8 * CST + d->mx * 8; }
+        if (d->ahead && k + 1 < b && d->mx + 1 < d->W) aheadmb(d, k + 1, d->mx * 16 + 16, d->my * 16);
         for (; n > 0; n--) { u32 v = *co++; if (!((u32)(__SIZE_TYPE__)co & 31)) PREF(co + 8); d->coef[v & 0xffff] = v >> 16; }
         if (m->one && !m->nco && !m->mv0) still(d, d->list[m->refi[0]]);          /* skipped, or a residual that adds nothing (one is never set for intra) */
         else if (!INTRA(m->type)) recon(d);
@@ -1232,7 +1257,7 @@ NI int blocks(H264 *d, int first) {
         }
         m->nco = d->c.out - co; d->done++; k++; d->mx++;
         if (d->mx == d->W) { d->mx = 0; d->my++; }
-        if (end || (!d->mx && !(d->my % BATCH)) || k == d->total) {      /* read some rows, then draw them: the code for either fits into the instruction cache, for both it does not */
+        if (end || (!d->mx && !(d->my % d->batch)) || k == d->total) {      /* read some rows, then draw them: the code for either fits into the instruction cache, for both it does not */
             int x = d->mx, y = d->my; d->mx = r % d->W; d->my = r / d->W; draw(d, r, k); r = k; d->mx = x; d->my = y; d->c.out = d->co0;
         }
         if (end) break;
@@ -1253,7 +1278,7 @@ NI int vblocks(H264 *d, int first) {
         else { if (d->vpos >= d->vend) return -41; if ((e = vread(d)) < 0) return e; if (d->vpos > d->vend) return -41; more = d->vpos < d->vend; skip = -1; }
         m->nco = d->c.out - co; d->done++; k++; d->mx++;
         if (d->mx == d->W) { d->mx = 0; d->my++; }
-        if (!more || (!d->mx && !(d->my % BATCH)) || k == d->total) { int x = d->mx, y = d->my; d->mx = r % d->W; d->my = r / d->W; draw(d, r, k); r = k; d->mx = x; d->my = y; d->c.out = d->co0; }
+        if (!more || (!d->mx && !(d->my % d->batch)) || k == d->total) { int x = d->mx, y = d->my; d->mx = r % d->W; d->my = r / d->W; draw(d, r, k); r = k; d->mx = x; d->my = y; d->c.out = d->co0; }
     }
     if (more) return -41;
     if (d->nf) filter(d);
@@ -1326,7 +1351,7 @@ H264 *h264_open(void *mem, int w, int h) {
     static const u8 v4[6][3] = {{10,16,13},{11,18,14},{13,20,16},{14,23,18},{16,25,20},{18,29,23}}, v8[6][6] = {{20,18,32,19,25,24},{22,19,35,21,28,26},{26,23,42,24,33,31},{28,25,45,26,35,33},{32,28,51,30,40,38},{36,32,58,34,46,43}};
     memset(mem, 0, sizeof(H264)); p += AL(sizeof(H264)); d->mb = (MB *)p; memset(p, 0, W * H * sizeof(MB)); p += AL(W * H * sizeof(MB)); d->mbx = (MBX *)p; p += AL(W * H * sizeof(MBX)); d->f = (FIL *)p; p += AL(W * H * sizeof(FIL));
     for (i = 0; i < NBUF; i++) { d->b[i].mem = p; p += bufsize(w, h); d->b[i].id = (u32 *)p; p += AL(W * H * 16); }
-    d->co0 = (u32 *)p; p += AL(W * 400 * 4 * (BATCH < H ? BATCH : H)); d->rbsp = p; d->rbspcap = W * H * 400 + 4000; d->tcn = p + AL(W * H * 400 + 4096) + 0; vtables(); d->maxw = W * 16; d->maxh = H * 16;
+    d->co0 = (u32 *)p; p += AL(W * 400 * 4 * (BATCH < H ? BATCH : H)); d->rbsp = p; d->rbspcap = W * H * 400 + 4000; d->tcn = p + AL(W * H * 400 + 4096) + 0; vtables(); d->batch = BATCH; d->maxw = W * 16; d->maxh = H * 16;
     for (i = 0; i < 128; i++) { int k = i >> 1; for (j = 0; j < 4; j++) CT[i].lps[j] = LPS[k * 4 + j]; CT[i].nm = ((k < 62 ? k + 1 : k) * 2 + (i & 1)) * 8; CT[i].nl = (TL[k] * 2 + (k ? i & 1 : !(i & 1))) * 8; }
     for (i = -CR; i < 256 + CR; i++) CLIP[i] = clp(i);
     for (i = 0; i < 64; i++) for (j = 0; j < 2; j++) {
@@ -1364,5 +1389,7 @@ int h264_nal(H264 *d, const unsigned char *n, int len) {
 int h264_full_range(H264 *d) { return d->full; }
 unsigned h264_mended(H264 *d) { return d->mended; }
 void h264_single(H264 *d) { d->single = 1; }
+void h264_ahead(H264 *d, int on) { d->ahead = on; }
+void h264_batch(H264 *d, int rows) { d->batch = rows > 0 && rows < BATCH ? rows : BATCH; }      /* never more: the list of coefficients has room for that many */
 const H264Pic *h264_pic(H264 *d) { return d->out ? &d->out->p : 0; }
 const unsigned *h264_ids(H264 *d) { return d->out ? d->out->id : 0; }

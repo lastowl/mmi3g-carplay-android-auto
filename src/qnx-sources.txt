@@ -69,6 +69,9 @@ port/native/src/control_cipher.c
 port/native/src/wired.c
 port/native/src/airplay.c
 port/native/src/h264_ff.c
+port/update_check.c
+port/update_fetch.c
+port/update_key.c
 port/native/vendor/monocypher/monocypher.c
 port/native/vendor/monocypher/monocypher-ed25519.c
 port/protocol/usbmux_codec.c

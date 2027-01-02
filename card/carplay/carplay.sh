@@ -13,16 +13,13 @@ SRC=$SD/carplay
 HOME_SD=/mnt/persistence/smartphone; INSTALLED=0; [ "$SD" = $HOME_SD ] && INSTALLED=1
 LEAVE=/dev/shmem/smartphone-leave      # a card was put in: the installed version makes room
 [ -d "$SD/logs" ] || mkdir "$SD/logs" || exit 73
-if [ $INSTALLED = 1 ]; then
+# the newest logs stay: 12 in the car, 50 on a card that runs without installing
+KEEPLOGS=50; [ $INSTALLED = 1 ] && KEEPLOGS=12
     n=0; [ -f "$SD/logs/next" ] && read n < "$SD/logs/next"
     case "$n" in ''|*[!0-9]*) n=0 ;; esac
     while [ -d "$SD/logs/carplay-$n" ]; do n=$((n+1)); done
     echo $((n+1)) > "$SD/logs/next"
-    for od in "$SD"/logs/carplay-*; do on=${od##*-}; case "$on" in *[!0-9]*) ;; *) [ "$on" -le $((n-12)) ] && rm -R -f "$od" ;; esac; done
-else
-    n=0
-    while [ -d "$SD/logs/carplay-$n" ]; do n=$((n+1)); [ "$n" -le 200 ] || exit 73; done
-fi
+    for od in "$SD"/logs/carplay-*; do on=${od##*-}; case "$on" in *[!0-9]*) ;; *) [ "$on" -le $((n-KEEPLOGS)) ] && rm -R -f "$od" ;; esac; done
 DIR=$SD/logs/carplay-$n
 mkdir "$DIR" || exit 73
 exec > "$DIR/console.txt" 2>&1
@@ -30,7 +27,7 @@ GONE=0
 st() { echo "$* t=$SECONDS"; echo "$* t=$SECONDS" >> "$DIR/status.txt"; }
 st "phase=begin train=$(cat /dev/shmem/sw_trainname.txt)"
 # settings, each with a safe default; only these names are read from the file
-GPS=0 NAV=0 INTERNET=0 ANDROID_INTERNET=0 FPS=15 COPY=full SWAP=now LOW_DELAY=0 SLOW_USB=1 MENU=0 REMEMBER=1 MIC_TEST=0 DRAW=changed CHIP=0 SIZE=640x384 ANDROID_SIZE=800x480 MASTER=1 THREAD=1 LINK=0 QUIET=0 GATE=0 PINFRAMES=0 FASTNET=1 SENDTEST=0 DMATEST=0 SEND=gf DECODER=fast DEPTH=32 NIGHT=phone ENTRY=keep WIRELESS=0 MAX_SESSIONS=20
+DECMEM=0 GPS=0 NAV=0 INTERNET=0 ANDROID_INTERNET=0 FPS=15 COPY=full SWAP=now LOW_DELAY=0 SLOW_USB=1 MENU=0 REMEMBER=1 MIC_TEST=0 DRAW=changed CHIP=0 SIZE=640x384 ANDROID_SIZE=800x480 MASTER=1 THREAD=1 LINK=0 QUIET=0 GATE=0 PINFRAMES=0 FASTNET=1 SENDTEST=0 DMATEST=0 SEND=gf DECODER=fast DEPTH=32 NIGHT=phone ENTRY=keep WIRELESS=0 MAX_SESSIONS=20
 # what was chosen on the settings page; only these, whatever else is in the file
 USERSET=$SD/user-settings.txt
 user_settings() {
@@ -45,6 +42,7 @@ user_settings() {
             INTERNET=[01]) INTERNET=$V ;;
             ANDROID_INTERNET=[01]) ANDROID_INTERNET=$V ;;
             AIR=[01]) AIR=$V ;;
+            UPDATES=[01]) UPDATES=$V ;;
         esac
     done < "$USERSET"
 }
@@ -74,6 +72,7 @@ while read K V; do
         SENDTEST=[01]) SENDTEST=$V ;;
         SEND=auto|SEND=gf|SEND=pairs|SEND=burst) SEND=$V ;;
         DECODER=fast|DECODER=ffmpeg) DECODER=$V ;;
+        DECMEM=[0-3]|DECMEM=test) DECMEM=$V ;;
         DEPTH=auto|DEPTH=16|DEPTH=32) DEPTH=$V ;;
         DMATEST=[01]) DMATEST=$V ;;
         NIGHT=phone|NIGHT=[01]) NIGHT=$V ;;
@@ -88,7 +87,7 @@ while read K V; do
     esac
 done < "$1"
 }
-AIR=0
+AIR=0 UPDATES=0
 read_settings "$SRC/settings.txt"
 [ $INSTALLED = 1 ] && { LINK=0; MIC_TEST=0; SENDTEST=0; DMATEST=0; WIRELESS=0; ENTRY=keep; MAX_SESSIONS=100000; }
 # MODE run: nothing is installed, the row in the source list neither
@@ -459,14 +458,14 @@ give_settings() { MMI_COPY=$COPY MMI_SWAP=$SWAP MMI_GPS=$GPS MMI_NAV=$NAV MMI_IN
     # Android gives its internet through USB debugging, with a choice of its own; the key for it stays in the car
     [ "$PHONE" = android ] && MMI_INTERNET=$ANDROID_INTERNET MMI_ANDROID_DEBUG=$ANDROID_INTERNET
     case "$PHONE" in air*) MMI_INTERNET=0 ;; esac     # the iPhone is on the car's Wi-Fi: its internet does not come this way
-    MMI_FRAME_REF=$PINFRAMES; MMI_SEND=$SEND; [ "$SEND" = auto ] && MMI_SEND=$BESTWAY; MMI_DECODER=$DECODER; MMI_NIGHT=$NIGHT; MMI_DEPTH=$DEPTH; [ "$DEPTH" = auto ] && MMI_DEPTH=$BESTDEPTH
+    MMI_FRAME_REF=$PINFRAMES; MMI_SEND=$SEND; [ "$SEND" = auto ] && MMI_SEND=$BESTWAY; MMI_DECODER=$DECODER; MMI_DECMEM=$DECMEM; MMI_NIGHT=$NIGHT; MMI_DEPTH=$DEPTH; [ "$DEPTH" = auto ] && MMI_DEPTH=$BESTDEPTH
     if [ "$FASTNET" = 1 ] && [ "$FRESH" = 1 ]; then MMI_NOTICE_MS=3000 MMI_LINK_MS=1800 MMI_FAST_ADDR=auto MMI_SILENT_MS=4000; else MMI_NOTICE_MS=3000 MMI_LINK_MS=1800 MMI_FAST_ADDR=0 MMI_SILENT_MS=20000; fi; }
 give_settings
 MMI_USER_SETTINGS=$USERSET; read MMI_VERSION < "$SRC/version.txt"; export MMI_USER_SETTINGS MMI_VERSION
 # Audi's menus read this file: "online" as long as the program keeps writing it. Never left over from before.
 MMI_ONLINE_FILE=/dev/shmem/smartphone-online; rm -f "$MMI_ONLINE_FILE"; MMI_ADB_KEY=$SD/android/adbkey
 export MMI_ONLINE_FILE MMI_ADB_KEY MMI_ANDROID_DEBUG
-export MMI_COPY MMI_SWAP MMI_GPS MMI_NAV MMI_INTERNET MMI_USB_HELD MMI_R8_PAIR MMI_PAIR_SAVE MMI_PAIR_PROBE MMI_FPS MMI_LOW_DELAY MMI_SLOW_USB MMI_DRAW MMI_SIZE MMI_ANDROID_SIZE MMI_MASTER MMI_DRAW_THREAD MMI_QUIET MMI_FRAME_REF MMI_SEND MMI_DECODER MMI_NIGHT MMI_DEPTH MMI_NOTICE_MS MMI_LINK_MS MMI_FAST_ADDR MMI_SILENT_MS
+export MMI_DECMEM MMI_COPY MMI_SWAP MMI_GPS MMI_NAV MMI_INTERNET MMI_USB_HELD MMI_R8_PAIR MMI_PAIR_SAVE MMI_PAIR_PROBE MMI_FPS MMI_LOW_DELAY MMI_SLOW_USB MMI_DRAW MMI_SIZE MMI_ANDROID_SIZE MMI_MASTER MMI_DRAW_THREAD MMI_QUIET MMI_FRAME_REF MMI_SEND MMI_DECODER MMI_NIGHT MMI_DEPTH MMI_NOTICE_MS MMI_LINK_MS MMI_FAST_ADDR MMI_SILENT_MS
 
 # is an iPhone plugged in? $1 = seconds to look
 PHONE=iphone
@@ -487,7 +486,9 @@ phone_here() {
 # again and then close it the hard way. 0: none left, 1: still there.
 close_ipod() {
     ct=0
-    while [ "$ct" -lt 4 ]; do
+    # with a phone that was there when the MMI started, one helper needs several seconds to end even when forced (it waits for
+    # the phone). A session before that is refused, so wait for it: about 10 s more at most
+    while [ "$ct" -lt 16 ]; do
         settle
         rm -f "$RAM/ipod.txt"
         lim 8 ps_save "$RAM/ipod.txt" -e 'io-fs-media.*transport=usb' -e 'io-audio.*-dipod'
@@ -496,10 +497,10 @@ close_ipod() {
         while read PI REST; do
             case "$PI" in ''|*[!0-9]*) continue ;; esac
             if [ "$ct" = 0 ]; then st "ipod_helper_asked=$PI"; kill -TERM $PI
-            else st "ipod_helper_forced=$PI"; kill -9 $PI; fi
+            else [ "$ct" -lt 4 ] && st "ipod_helper_forced=$PI"; kill -9 $PI; fi
         done < "$RAM/ipod.txt"
         # 0.3 s is enough for a program that listens; the other is forced next
-        "$RAM/snooze" 300 || sleep 1; ct=$((ct+1))
+        if [ "$ct" -lt 4 ]; then "$RAM/snooze" 300 || sleep 1; else "$RAM/snooze" 500 || sleep 1; fi; ct=$((ct+1))
     done
     st "ipod_helpers=still_running"; return 1
 }
@@ -581,6 +582,25 @@ key_early() {
     MMI_TLS_LIBRARY="$RAM/libmmi-tlscrypto.so" "$RAM/mmi-carplay-live" --make-key "$MMI_ADB_KEY" > "$DIR/android-key.txt" 2>&1 &
     MMI_ADB_KEY_MAKER=$!; export MMI_ADB_KEY_MAKER; st "android_key=being_made"
 }
+# a newer version: looked for and fetched over the phone's internet, when chosen, at low priority, next to a session. Never installed here
+FETCH= FETCHES=0 FETCHAT=40
+fetch_step() {   # SECONDS_WITH_A_PICTURE
+    [ "$UPDATES" = 1 ] && [ $INSTALLED = 1 ] && [ "$1" -ge "$FETCHAT" ] && [ $(($1%10)) = 0 ] || return 0
+    if [ -n "$FETCH" ]; then
+        kill -0 $FETCH 2> /dev/null && return 0
+        wait $FETCH; fr=$?; FETCH=; st "update_online=ended rc=$fr"
+        # 2: cut or no answer. Again in five minutes, three times at most; anything else is an answer for this start
+        [ $fr = 2 ] && [ $FETCHES -lt 3 ] && FETCHAT=$(($1+300)) || FETCHAT=999999
+        return 0
+    fi
+    grep -e '^internet_state=2' -e '^android_internet_state=online' "$LOG" > /dev/null || return 0
+    [ -d "$SD/download" ] || mkdir "$SD/download" || return 0
+    FETCHES=$((FETCHES+1)); st "update_online=started"
+    ( cd /; LD_LIBRARY_PATH="$RAM"; MMI_TLS_LIBRARY="$RAM/libmmi-tlscrypto.so"; export LD_LIBRARY_PATH MMI_TLS_LIBRARY; exec nice -n50 "$RAM/mmi-carplay-live" --update-fetch 80 "$SD/download" "$VERSION" ) >> "$DIR/update-online.txt" 2>&1 &
+    FETCH=$!
+}
+# its internet went with the session: what it has stays on the disk for the next time
+fetch_end() { [ -n "$FETCH" ] || return 0; kill -TERM $FETCH 2> /dev/null; wait $FETCH; FETCH=; FETCHAT=40; [ $FETCHES -lt 3 ] || FETCHAT=999999; st "update_online=stopped"; }
 session() {
     link_take
     user_settings; give_settings; key_early; [ "$MMI_FAST_ADDR" = auto ] && st "fastnet=this_session"; FRESH=0
@@ -615,7 +635,7 @@ session() {
         if [ "$SLG" = 0 ] && [ $((c%3)) = 0 ] && grep 'oem_worker_exit=' "$LOG" > /dev/null; then
             SLG=1; sloginfo 2> /dev/null | sed -e 's/[0-9a-fA-F]\{24,\}/<id>/g' > "$DIR/slog-chip-$S.txt"
         fi
-        [ "$shown" = 1 ] && dur=$((dur+1))
+        [ "$shown" = 1 ] && { dur=$((dur+1)); fetch_step $dur; }
         # which programs use the processor behind CarPlay: two looks, a minute apart
         if [ "$GONE" = 0 ] && [ "$S" -le 4 ]; then
             if [ "$TA" = 0 ] && [ "$dur" -ge 15 ]; then TA=1; pidin times > "$DIR/times-$S-a.txt" 2>&1
@@ -635,7 +655,7 @@ session() {
             [ "$(grep -c '^mux_release=device' "$LOG")" -gt "$(grep -c 'fresh_mux=1' "$LOG")" ] && { over=$((over+1)); [ "$over" -ge 4 ] && break; }
         fi
     done
-    RECEIVER=ended
+    fetch_end; RECEIVER=ended
     if [ -s "$RAM/rc" ]; then r=$(cat "$RAM/rc")
     else st "receiver=stuck n=$S"; r=stuck; receiver_stop 3; fi
     CHILD=""
@@ -667,9 +687,11 @@ session() {
     watch_on
     [ "$shown" = 1 ] && PSHOWN=1
     if [ "$shown" = 0 ] && [ "$FASTNET" = 1 ] && [ "$GONE" = 0 ]; then FASTNET=0; give_settings; st "fastnet=off_after_failure"; fi
-    if [ "$shown" = 0 ] && [ "$GONE" = 0 ] && [ "$MMI_SEND" != gf ] && grep "^stage=video_session" "$LOG" > /dev/null; then SEND=gf; BESTWAY=gf; give_settings; st "send=gf_after_failure"; fi
+    if [ "$shown" = 0 ] && [ "$GONE" = 0 ] && [ "$MMI_SEND" != gf ] && ! phone_lost && grep "^stage=video_session" "$LOG" > /dev/null; then SEND=gf; BESTWAY=gf; give_settings; st "send=gf_after_failure"; fi
     [ "$shown" = 0 ] && diag
 }
+# the phone dropped off or its connection ended: that says nothing about the way pictures go to the screen
+phone_lost() { [ "$r" = 49 ] || grep ' rc=19 ' "$LOG" > /dev/null 2>&1; }
 # which knob and button events Audi's menus got: with QUIET 1 no main knob (0x10)
 # lines may come while CarPlay was in front
 keys_save() { sloginfo 2> /dev/null | grep -e '\[KEY\]' > "$1"; }
@@ -728,18 +750,31 @@ ready=1
 key_early
 # the menu row was pressed with no phone plugged in: say so, with what we know
 notice() {
-    rm -f "$RAM/page-end"; menus_page=1
+    st "settings_page=asked"; rm -f "$RAM/page-end"; menus_page=1
     : > $NOPHONE       # the dash says "Phone not connected" as long as the page is there
+    # updates are offered by the installed version only
+    MMI_UPDATE=$INSTALLED; MMI_UPDATE_NOTE=$RAM/update-note; export MMI_UPDATE MMI_UPDATE_NOTE
     ( MMI_QUIET=1; [ "$QUIET" = 0 ] && MMI_QUIET=0; export MMI_QUIET; exec "$RAM/mmi-carplay-live" --settings "$MANAGER" "$RAM/page-end" > "$DIR/settings.txt" 2>&1 ) & np=$!
     n=0
     # it ends by itself after a minute without a touch; a phone, a pulled card or another press of the row ends it too
     while kill -0 $np 2> /dev/null; do
         phone_here 1 && : > "$RAM/page-end"
+        # a phone is ready over the air: our page must not keep it waiting
+        [ "$AIRON" = 1 ] && [ "$SECONDS" -ge "$AIRPAUSE" ] && { [ -s "$AIRD/iphone" ] || [ -s "$AIRD/android" ]; } && [ ! -e "$RAM/page-end" ] && { : > "$RAM/page-end"; st "settings_page=ends_for_wireless"; }
         card_here || : > "$RAM/page-end"
         n=$((n+1)); [ "$n" -ge 400 ] && { kill -TERM $np; sleep 3; kill -9 $np; break; } 2> /dev/null
     done
-    wait $np; st "settings_page rc=$? $(grep settings_end= "$DIR/settings.txt")"; rm -f "$RAM/page-end" "$REQ" "$REQB" $NOPHONE
-    menus_normal; key_early
+    wait $np; st "settings_page rc=$? $(grep settings_end= "$DIR/settings.txt") $(grep settings_shown "$DIR/settings.txt")"; rm -f "$RAM/page-end" "$REQ" "$REQB" $NOPHONE
+    menus_normal; key_early; rm -f "$RAM/update-note"
+    [ $INSTALLED = 1 ] && [ -f "$SRC/update.sh" ] || return 0
+    if grep '^settings_end=update_look' "$DIR/settings.txt" > /dev/null; then
+        ksh "$SRC/update.sh" look "$RAM/mmi-carplay-live" "$RAM/update-note" > "$DIR/update-look.txt" 2>&1; st "update=looked $(grep -c . "$DIR/update-look.txt") files"
+        card_here && [ -s "$RAM/update-note" ] && notice
+    elif grep '^settings_end=update_install' "$DIR/settings.txt" > /dev/null && [ -s "$RAM/update-note.file" ]; then
+        # on its own from here: it waits until this version has made room, and starts what is installed afterwards
+        read uf < "$RAM/update-note.file"; cp "$SRC/update.sh" /fs/tmpfs/carplay-update.sh; : > $LEAVE; st "update=starting"
+        ( cd /; exec ksh /fs/tmpfs/carplay-update.sh install "$uf" ) < /dev/null > "$SD/logs/update.txt" 2>&1 &
+    fi
 }
 # The copy engine test: only after CarPlay worked, only with the phone out, only when asked
 # with MENU twice, once. It drives hardware directly, so everything is saved first.
@@ -793,7 +828,8 @@ while [ "$S" -lt "$MAX_SESSIONS" ] && [ "$GONE" = 0 ] && card_here; do
         if asked; then
             if [ -f "$REQ" ] && [ "$mst" != proven ] && [ -f "$MSTATE" ]; then echo proven > "$MSTATE"; mst=proven; st "menu=proven"; fi
             twice=0; [ -f "$REQB" ] && twice=1
-            rm -f "$REQ" "$REQB"
+            # the press itself stays for our page: it reads from it how long opening took, and removes it
+            rm -f "$REQB"; [ "$DMATEST$WIRELESS" = 00 ] || rm -f "$REQ"
             if [ "$DMATEST" = 1 ] && [ "$DMADONE" = 0 ] && [ "$PSHOWN" = 1 ] && [ -x "$RAM/sendtest" ]; then dma_test
             elif [ "$WIRELESS" = 1 ] && [ "$WDONE" = 0 ] && [ "$twice" = 1 ]; then WDONE=1; wireless_test; rm -f "$REQ" "$REQB"
             else notice; AIRPAUSE=0; fi      # looked at our page: wireless may try again at once

@@ -461,7 +461,7 @@ static void direct_begin(unsigned w,unsigned h){
  if(i.v[1]!=w||i.v[2]!=h||i.v[3]!=(depth==2?0x1110u:0x1420u)||direct_stride<depth*w||direct_stride&31||!p||p==(unsigned char*)-1||(uintptr_t)p&31)goto no;
  if((mem_offset64(p,NOFD,1,&a,&c)==-1&&errno!=EAGAIN)||(mem_offset64(p+n-1,NOFD,1,&z,&c)==-1&&errno!=EAGAIN)||z-a!=(off64_t)n-1||(uint64_t)a!=pa||a&31)goto no;
  if(send_way==2){view_size=n;view=mmap_device_memory(NULL,n,PROT_READ|PROT_WRITE,0,(uint64_t)a);if(view==MAP_FAILED||(uintptr_t)view&31){if(view!=MAP_FAILED)munmap(view,n);view=NULL;goto no;}}
- direct=p;printf("display_send=%s stride=%u\n",send_way==2?"burst":"pairs",direct_stride);return;
+ direct=p;printf("display_send=%s stride=%u surface=%ux%u format=%04x paddr=%08lx bytes=%lu\n",send_way==2?"burst":"pairs",direct_stride,(unsigned)i.v[1],(unsigned)i.v[2],(unsigned)i.v[3],(unsigned long)pa,(unsigned long)n);return;
 no:
  printf("display_send=library asked=%d\n",send_way);send_way=0;
 }

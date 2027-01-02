@@ -165,14 +165,22 @@ static const u8 *load(const char *p,u32 *n){struct stat st;int f=open(p,O_RDONLY
 static int save(const char *p,buf *o){FILE *f=fopen(p,"wb");int ok;if(!f)return 0;ok=fwrite(o->b,1,o->n,f)==o->n;ok=!fclose(f)&&ok;if(!ok)remove(p);return ok;}
 static const u8 *Q,*QE;static u32 q32(void){u32 v;if(QE-Q<4)die("patch_ends_early");v=(u32)Q[0]<<24|(u32)Q[1]<<16|(u32)Q[2]<<8|Q[3];Q+=4;return v;}
 static const u8 *qn(u32 n){const u8 *p=Q;if((u32)(QE-Q)<n)die("patch_ends_early");Q+=n;return p;}
-int main(int ac,char **av){const u8 *j,*p;u32 jn,n,i,cnt;buf jar={0,0,0},dir={0,0,0};char nm[200];
+int main(int ac,char **av){const u8 *j,*p;u32 jn,n,n0,i,cnt;buf jar={0,0,0},dir={0,0,0};char nm[200];
  if(ac<4){fputs("menupatch LSD.JXE PATCH OUT.JAR\n",stderr);return 2;}
  if(!(j=load(av[1],&jn))||jn<64||memcmp(j,"PK\3\4",4)||memcmp(j+30,"rom.classes",11)){puts("menupatch=no_image");return 3;}
- n=30+(j[26]|(u32)j[27]<<8)+(j[28]|(u32)j[29]<<8);RN=j[18]|(u32)j[19]<<8|(u32)j[20]<<16|(u32)j[21]<<24;if(j[8]||j[9]||n>jn||RN>jn-n){puts("menupatch=no_image");return 3;}R=j+n;
+ n=30+(j[26]|(u32)j[27]<<8)+(j[28]|(u32)j[29]<<8);RN=j[18]|(u32)j[19]<<8|(u32)j[20]<<16|(u32)j[21]<<24;if(j[8]||j[9]||n>jn||RN>jn-n){puts("menupatch=no_image");return 3;}R=j+n;n0=n;
  if(!strcmp(av[2],"--class")){buf o={0,0,0};if(ac<5)return 2;convert(av[3],&o);return save(av[4],&o)?0:7;}
  if(!(p=load(av[2],&n))||n<16||memcmp(p,"MMIMENU1",8)){puts("menupatch=no_patch");return 4;}
- Q=p+8;QE=p+n;if(q32()!=RN){puts("menupatch=other_firmware");return 3;}
- if(q32()!=crc(R,RN)){puts("menupatch=other_firmware");return 3;}
+ Q=p+8;QE=p+n;{u32 want=q32();if(want!=RN){printf("menupatch=other_firmware bytes=%lu want=%lu\n",(unsigned long)RN,(unsigned long)want);return 3;}}
+ /* the mapped image is the memory that Audi's running menus use too, and has been seen to differ from the file after they were used.
+  * Then a copy is read the ordinary way; only one that fits exactly is ever used */
+ {u32 want=q32(),is=crc(R,RN);
+  if(want!=is){u8 *own=malloc(jn);int f=open(av[1],O_RDONLY);u32 g=0,k,bad=0,first=0;ssize_t r;
+   while(own&&f>=0&&g<jn&&(r=read(f,own+g,jn-g>65536?65536:jn-g))>0)g+=(u32)r;
+   if(f>=0)close(f);
+   if(!own||g!=jn||crc(own+n0,RN)!=want){printf("menupatch=other_firmware sum=%08lx want=%08lx read=%lu of %lu\n",(unsigned long)is,(unsigned long)want,(unsigned long)g,(unsigned long)jn);return 3;}
+   for(k=0;k<RN;k++)if(own[n0+k]!=R[k]&&!bad++)first=k;
+   printf("menupatch=read_again mapped_differs_bytes=%lu first=%lu\n",(unsigned long)bad,(unsigned long)first);R=own+n0;}}
  cnt=q32();
  for(i=0;i<cnt;i++){buf s={0,0,0},o={0,0,0};str en;u32 from,len,c,op,where=jar.n;n=q32();en.n=n;en.p=qn(n);from=q32();
   if(from){if(n<7||n-6>=sizeof nm)die("name");memcpy(nm,en.p,n-6);nm[n-6]=0;convert(nm,&s);if(q32()!=s.n||q32()!=crc(s.b,s.n))die("converted_class_differs");}

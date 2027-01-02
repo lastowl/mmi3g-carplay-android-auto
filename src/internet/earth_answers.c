@@ -11,7 +11,7 @@
 #define FETCH_MS 25000u
 #define FRESH_MS (6u*3600u*1000u)
 #define AGAIN_MS 3000u           /* after a failed fetch */
-enum {FREE,ASKED,WAIT_ROOT,ANSWER,PASS,READ_STATUS,STREAM};
+enum {FREE,ASKED,WAIT_ROOT,ANSWER,PASS,READ_STATUS,STREAM,TUNNEL};
 struct ask {
  int stage,dialed,joined,over;uint8_t head[HEAD];size_t n,at;    /* the question; in PASS: what still has to go out */
  uint8_t *text;size_t text_n,text_at;                     /* our answer */
@@ -164,15 +164,21 @@ void earth_step(struct earth *e,uint64_t now,int online){
   if(k)a->over=1;}
 }
 /* ---- the proxy's side ---- */
+const char *const update_hosts[]={"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com",NULL};
 static struct ask *of(void *v,int i){struct earth *e=v;return i>=0&&i<PROXY_CONNECTIONS?&e->a[i]:NULL;}
 static int op_dial(void *v,int i,const char *h,unsigned port){
- struct ask *a=of(v,i);(void)h;if(!a||a->stage!=FREE||port!=80)return -1;
+ struct ask *a=of(v,i);struct earth *e=v;if(!a||a->stage!=FREE)return -1;
+ if(port==443){ /* not for the map: our own look for a newer version, to the servers it needs and no others. Bytes go through as they are */
+  if(proxy_host_allowed(update_hosts,h)||e->c.net.dial(e->c.net.ctx,i,h,port))return -1;
+  a->stage=TUNNEL;a->n=a->at=0;a->over=a->joined=0;a->dialed=1;return 0;}
+ if(port!=80)return -1;
  a->stage=ASKED;a->n=a->at=0;a->over=a->dialed=a->joined=0;return 0;
 }
-static int op_state(void *v,int i){struct ask *a=of(v,i);return !a||a->stage==FREE?-1:1;}
+static int op_state(void *v,int i){struct ask *a=of(v,i);struct earth *e=v;if(a&&a->stage==TUNNEL)return e->c.net.state(e->c.net.ctx,i);return !a||a->stage==FREE?-1:1;}
 static int op_send(void *v,int i,const uint8_t *b,size_t n){
  struct earth *e=v;struct ask *a=of(v,i);
  if(!a||a->stage==FREE||a->over)return -1;
+ if(a->stage==TUNNEL)return e->c.net.send(e->c.net.ctx,i,b,n);
  if(a->stage!=ASKED)return (int)n;            /* a question without a body: anything more is not for the server */
  if(n>HEAD-a->n)n=HEAD-a->n;
  memcpy(a->head+a->n,b,n);a->n+=n;decide(e,i);return (int)n;
@@ -180,6 +186,7 @@ static int op_send(void *v,int i,const uint8_t *b,size_t n){
 static int op_recv(void *v,int i,uint8_t *b,size_t n){
  struct earth *e=v;struct ask *a=of(v,i);int k;
  if(!a||a->stage==FREE||a->over)return -1;
+ if(a->stage==TUNNEL)return e->c.net.recv(e->c.net.ctx,i,b,n);
  if(a->stage==PASS){
   k=a->joined?1:e->c.net.state(e->c.net.ctx,i);if(!k)return 0; /* asked only until it is open: later -1 is the normal end */
   if(k<0){a->dialed=0;e->c.net.close(e->c.net.ctx,i);e->num.failed++;if(answer(a,"502 Bad Gateway",NULL,0))return -1;}

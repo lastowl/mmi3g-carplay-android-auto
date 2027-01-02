@@ -15,6 +15,8 @@ int h264_nal(H264 *d, const unsigned char *nal, int len);        /* one NAL unit
 const H264Pic *h264_pic(H264 *d);                                /* the finished picture, stays valid until the next one is finished, longer while hold is above 0 */
 unsigned h264_mended(H264 *d);                                   /* pictures whose end was damaged and taken from the picture before */
 int h264_full_range(H264 *d);                                    /* 1: the stream says its pixels use all of 0 to 255 */
+void h264_ahead(H264 *, int on);                          /* fetch reference pictures early: on or off, at any picture; the pixels are the same */
 void h264_single(H264 *d);                                       /* every picture is one slice (the ones of a CarPlay dongle are): a slice that ends early is damaged */
+void h264_batch(H264 *, int rows);                       /* how many rows of blocks are read before they are drawn, 0 = as built; at any picture; the pixels are the same */
 const unsigned *h264_ids(H264 *d);                               /* four numbers per 16x16 block of that picture (y, cb, cr, unused): same number as before = same pixels */
 #endif

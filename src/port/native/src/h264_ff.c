@@ -105,10 +105,46 @@ static void keep(const unsigned char *s,size_t n,int flush){
  if(k&&kept+n<=24u*1024*1024){fwrite(s,1,n,k);kept+=n;if(flush)fflush(k);}
 }
 static unsigned long long dec_now(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (unsigned long long)t.tv_sec*1000000000ull+(unsigned long long)t.tv_nsec;}
-static unsigned long long dec_ns,dec_first;static unsigned dec_n,dec_max,dec_bytes;
-static void timed(unsigned long long a,unsigned long long b,size_t n){
- unsigned ms=(unsigned)((b-a)/1000000ull);if(!dec_first)dec_first=a;dec_ns+=b-a;dec_n++;dec_bytes+=(unsigned)n;if(ms>dec_max)dec_max=ms;
- if(dec_n%30==0){fprintf(stderr,"decode_frames=%u elapsed_ms=%u decode_ms=%u max_ms=%u bytes=%u\n",dec_n,(unsigned)((b-dec_first)/1000000ull),(unsigned)(dec_ns/1000000ull),dec_max,dec_bytes);dec_max=0;}
+/* The calling thread's own processor time. decode_ms is taken by the clock, so on the one-core unit it also counts the time
+ * in which the drawing thread or one of Audi's programs had the processor; own_ms does not. The kernel counts thread time in
+ * clock ticks, so only the sum over many pictures means something. */
+#ifdef __QNXNTO__
+#include <pthread.h>
+#include <sys/neutrino.h>
+static unsigned long long dec_own(void){
+ static int id=-1,tid;uint64_t v=0;int me=(int)pthread_self();
+ if(id==-1||tid!=me){tid=me;id=ClockId(0,me);}
+ return id==-1||ClockTime(id,NULL,&v)==-1?0:(unsigned long long)v;
+}
+#else
+static unsigned long long dec_own(void){
+#ifdef CLOCK_THREAD_CPUTIME_ID
+ struct timespec t;if(!clock_gettime(CLOCK_THREAD_CPUTIME_ID,&t))return (unsigned long long)t.tv_sec*1000000000ull+(unsigned long long)t.tv_nsec;
+#endif
+ return 0;
+}
+#endif
+static unsigned long long dec_ns,dec_first,dec_own_ns;static unsigned dec_n,dec_max,dec_bytes;
+static void timed(unsigned long long a,unsigned long long b,size_t n,unsigned long long own){
+ unsigned ms=(unsigned)((b-a)/1000000ull);if(!dec_first)dec_first=a;dec_ns+=b-a;dec_own_ns+=own;dec_n++;dec_bytes+=(unsigned)n;if(ms>dec_max)dec_max=ms;
+ if(dec_n%30==0){fprintf(stderr,"decode_frames=%u elapsed_ms=%u decode_ms=%u max_ms=%u bytes=%u own_ms=%u\n",dec_n,(unsigned)((b-dec_first)/1000000ull),(unsigned)(dec_ns/1000000ull),dec_max,dec_bytes,(unsigned)(dec_own_ns/1000000ull));dec_max=0;}
+}
+/* What memory costs cannot be seen at the desk, only on the unit: two ways of sparing it, neither of which changes a pixel.
+ * 1 = reference pictures are fetched one block early, 2 = four rows of blocks are read and drawn at a time instead of the whole picture.
+ * MMI_DECMEM: 0 to 3 = the sum of the ones wanted; "test" = all four in turn, a picture each, and the log says what each of them took. */
+static int mem_way=-1,mem_test;
+static struct {unsigned n,bytes;unsigned long long own,wall;} mem_sum[4];
+static int mem_next(H264 *h){
+ static unsigned n;int w;
+ if(mem_way<0){const char *e=getenv("MMI_DECMEM");mem_test=e&&!strcmp(e,"test");mem_way=e&&*e>='0'&&*e<='3'?*e-'0':0;fprintf(stderr,"decoder_memory=%s\n",mem_test?"test":mem_way==0?"0":mem_way==1?"1":mem_way==2?"2":"3");}
+ w=mem_test?(int)((n+n/4)&3):mem_way;n++; /* the order moves on, so that no way always gets the same kind of picture */
+ h264_ahead(h,w&1);h264_batch(h,w&2?4:0);return w;
+}
+static void mem_note(int w,unsigned long long own,unsigned long long wall,size_t bytes){
+ static unsigned n;int i;
+ if(!mem_test)return;
+ mem_sum[w].n++;mem_sum[w].own+=own;mem_sum[w].wall+=wall;mem_sum[w].bytes+=(unsigned)bytes;
+ if(++n%300==0)for(i=0;i<4;i++)fprintf(stderr,"decoder_memory=%d pictures=%u own_ms=%u decode_ms=%u bytes=%u\n",i,mem_sum[i].n,(unsigned)(mem_sum[i].own/1000000ull),(unsigned)(mem_sum[i].wall/1000000ull),mem_sum[i].bytes);
 }
 static int ff_start(struct cp_h264 *d,const unsigned char *s,size_t n){
  const AVCodec *k=avcodec_find_decoder(AV_CODEC_ID_H264);
@@ -123,14 +159,14 @@ static int ff_start(struct cp_h264 *d,const unsigned char *s,size_t n){
  fprintf(stderr,"video_backend=ffmpeg\n");return 0;
 }
 int cp_h264_feed(struct cp_h264 *d,const unsigned char *s,size_t n){
- struct cp_h264_picture pic;unsigned long long a,b;int rc;
+ struct cp_h264_picture pic;unsigned long long a,b,oa,ob;int rc;
  if(!d||!d->configured||d->failed||!s||!n||n>MOST){fprintf(stderr,"decoder_input_rejected bytes=%u\n",(unsigned)n);return -1;}
  keep(s,n,!(d->frames%30));
  if(d->sw){
-  const H264Pic *q;AVBufferRef *lent=NULL;
-  a=dec_now();memcpy(d->in,s,n);memset(d->in+n,0,64);rc=sw_units(d,d->in,n);b=dec_now();q=rc==1?h264_pic(d->sw):NULL;
+  const H264Pic *q;AVBufferRef *lent=NULL;int way=mem_next(d->sw);
+  a=dec_now();oa=dec_own();memcpy(d->in,s,n);memset(d->in+n,0,64);rc=sw_units(d,d->in,n);ob=dec_own();b=dec_now();q=rc==1?h264_pic(d->sw):NULL;
   if(q&&size_ok(q->w,q->h)){
-   timed(a,b,n);
+   timed(a,b,n,ob-oa);mem_note(way,ob-oa,b-a,n);
    memset(&pic,0,sizeof pic);d->width=(unsigned)q->w;d->height=(unsigned)q->h;
    pic.phone=1;pic.i420=q->y;pic.u=q->u;pic.v=q->v;pic.stride=(unsigned)q->stride;pic.cstride=(unsigned)q->cstride;
    pic.ids=h264_ids(d->sw);pic.serial=d->serial;pic.full_range=h264_full_range(d->sw);pic.buffer=lent=lend(d,(H264Pic*)q);
@@ -146,9 +182,9 @@ int cp_h264_feed(struct cp_h264 *d,const unsigned char *s,size_t n){
  }
  if(av_new_packet(d->p,(int)n))return -1;
  memcpy(d->p->data,s,n);
- a=dec_now();rc=avcodec_send_packet(d->c,d->p);if(!rc)rc=avcodec_receive_frame(d->c,d->f);b=dec_now();
+ a=dec_now();oa=dec_own();rc=avcodec_send_packet(d->c,d->p);if(!rc)rc=avcodec_receive_frame(d->c,d->f);ob=dec_own();b=dec_now();
  av_packet_unref(d->p);
- timed(a,b,n);
+ timed(a,b,n,ob-oa);
  if(rc||!size_ok(d->f->width,d->f->height)||d->f->linesize[0]!=d->f->width||d->f->data[1]!=d->f->data[0]+d->f->width*d->f->height){
   fprintf(stderr,"decode_fail rc=%d size=%dx%d bytes=%u n=%u\n",rc,d->f->width,d->f->height,(unsigned)n,d->frames);
   av_frame_unref(d->f);d->failed=1;return -1;}

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 #include <unistd.h>
 static struct settings_page sp;static unsigned char *buf;static int up;
 static const char *file(void){const char *e=getenv("MMI_USER_SETTINGS");return e&&*e?e:NULL;}
@@ -20,6 +21,12 @@ int settings_live_open(struct panel *p,int phone,unsigned rate){
  if(size)sp.in_use.picture=!strcmp(size,"800x480")?2:!strcmp(size,"720x432")?1:0;
  if(android)sp.in_use.android=strcmp(android,"640x384")!=0;
  settings_open(&sp,phone);
+ /* updates: the start script does the looking and the installing. After a look it gives a file: the version that was found or "-", then up to two lines */
+ {const char *e=getenv("MMI_UPDATE"),*n=getenv("MMI_UPDATE_NOTE");FILE *f;int i;
+  sp.update=!phone&&e&&*e=='1';f=sp.update&&n?fopen(n,"r"):NULL;
+  if(f){if(fgets(sp.update_to,sizeof sp.update_to,f)){sp.update_to[strcspn(sp.update_to,"\r\n")]=0;if(sp.update_to[0]>='0'&&sp.update_to[0]<='9')sp.update=2;
+    for(i=0;i<2&&fgets(sp.update_note[i],sizeof sp.update_note[i],f);i++)sp.update_note[i][strcspn(sp.update_note[i],"\r\n")]=0;settings_at_update(&sp);}
+   fclose(f);}}
  if(!phone&&v&&*v)snprintf(sp.status[0],sizeof sp.status[0],"Version %.40s",v);
  /* how the wireless side is doing, one plain line from the start script */
  {const char *n=getenv("MMI_AIR_NOTE");FILE *f=!phone&&sp.now.air&&n?fopen(n,"r"):NULL;if(f){if(fgets(sp.status[2],sizeof sp.status[2],f))sp.status[2][strcspn(sp.status[2],"\r\n")]=0;fclose(f);}}
@@ -55,11 +62,21 @@ enum settings_do settings_live_step(struct panel *p,int *night){
 }
 static int nowhere(void *c,const unsigned char *b,size_t n){(void)c;(void)b;(void)n;return 0;}
 extern volatile int mmi_live_stop;
+/* How long from the press on our row to the page on the screen, in whole seconds: the time of the file that the press makes.
+   -1: opened in another way. Taking the file is right too, the press has been answered. */
+static long waited(time_t pressed){return pressed?(long)(time(NULL)-pressed):-1;}
+static time_t press_time(void){
+ const char *f=getenv("MMI_REQUEST");struct stat s;
+ if(!f||!*f||stat(f,&s))return 0;
+ unlink(f);return s.st_mtime;
+}
 int settings_live_alone(struct mmi_video_output *out,const char *end){
+ time_t pressed=press_time();
  struct panel p;struct timespec t,nap={0,20000000L};uint64_t now=0,touched=0;const char *why="?";
  memset(&p,0,sizeof p);p.fd=-1;p.seq=1; /* seq: no phone waits for a first message, so the menus may be kept still at once */
  mmi_status_attach(out);
  if(settings_live_open(&p,0,0))return -1;
+ printf("settings_shown press_to_page_s=%ld\n",waited(pressed));fflush(stdout);
  for(;;){
   enum settings_do a;
   if(clock_gettime(CLOCK_MONOTONIC,&t)){why="clock";break;}
@@ -68,6 +85,7 @@ int settings_live_alone(struct mmi_video_output *out,const char *end){
   if(p.page_turns||p.page_presses||p.page_backs)touched=now;
   a=settings_live_step(&p,NULL);
   if(a==SETTINGS_BACK||a==SETTINGS_TO_MMI){why="chosen";break;}
+  if(a==SETTINGS_UPDATE){why=sp.update==2?"update_install":"update_look";break;}
   if(p.hidden||p.leave){why="another_button";break;}
   if(p.disabled||p.quiet_stuck){why="panel";break;}
   if(mmi_live_stop){why="stopped";break;}
